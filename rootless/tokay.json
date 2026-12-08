@@ -1,7 +1,7 @@
 {
   "version": 2,
   "full": {
-    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026113001/tokay-2026113001-475db1c-rootless.zip",
-    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026113001/tokay-2026113001-475db1c-rootless.zip.csig"
+    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026120601/tokay-2026120601-475db1c-rootless.zip",
+    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026120601/tokay-2026120601-475db1c-rootless.zip.csig"
   }
 }
