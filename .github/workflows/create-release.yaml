@@ -36,6 +36,23 @@ jobs:
         run: |
           DEBUG=1 bash -c '. rooted-ota.sh && findLatestVersion && checkBuildNecessary && createReleaseIfNecessary && echo "release_created=true" >> $GITHUB_OUTPUT'
   
+  # GitHub auto-disables scheduled workflows (especially in forks) when it sees no "activity" for a while, and the bot's
+  # gh-pages commits don't count. Re-enabling via the API on every run counts as activity and resets that timer, so the
+  # schedules here and in release-multiple keep firing. Harmless no-op (HTTP 204) when they're already enabled.
+  keepalive:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for wf in create-release.yaml release-multiple.yaml release-single.yaml; do
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/${wf}/enable" \
+              && echo "keepalive: ${wf} enabled" \
+              || echo "::warning::keepalive: could not enable ${wf}"
+          done
+
   # Run explicitly, instead of triggering on release because this would need additional PAT, making it more complicated:
   # https://stackoverflow.com/a/69063453/1845976
   trigger-multiple-release:
