@@ -29,6 +29,9 @@ jobs:
   # So run the whole matrix as cron. One of the first checks is if there is a need for release at all.
   build-devices:
     strategy:
+      # Devices are independent: one device failing must not cancel the others mid upload (which leaves a release
+      # with partial or no assets)
+      fail-fast: false
       matrix:
         include:
           - device-id: tangorpro # Pixel Tablet

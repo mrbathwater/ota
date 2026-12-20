@@ -439,12 +439,20 @@ function createReleaseIfNecessary() {
     if [[ -n "${RELEASE_ID}" ]]; then
       printGreen "Release created successfully with ID: ${RELEASE_ID}"
     elif echo "${response}" | jq -e '.status == "422"' > /dev/null; then
-      # In case release has been created in the meantime (e.g. matrix job for multiple devices concurrently)
-      RELEASE_ID=$(curl -sL \
-        -H "Authorization: token $GITHUB_TOKEN" \
-        -H "Accept: application/vnd.github.v3+json" \
-            "https://api.github.com/repos/${GITHUB_REPO}/releases" | \
-            jq -r --arg release_tag "${OTA_VERSION}" '.[] | select(.tag_name == $release_tag) | .id // empty')
+      # In case release has been created in the meantime (e.g. matrix job for multiple devices concurrently).
+      # When the jobs collide in the same second, GitHub answers 422 ("already_exists" or "Published releases must
+      # have a valid tag") before the other job's release is visible via the API, so retry the lookup for a while.
+      local attempt
+      for attempt in 1 2 3 4 5 6 7 8; do
+        RELEASE_ID=$(curl -sL \
+          -H "Authorization: token $GITHUB_TOKEN" \
+          -H "Accept: application/vnd.github.v3+json" \
+              "https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${OTA_VERSION}" | \
+              jq -r '.id // empty' || true)
+        [[ -n "${RELEASE_ID}" ]] && break
+        print "Release ${OTA_VERSION} not visible yet (attempt ${attempt}), retrying..."
+        sleep 5
+      done
       if [[ -n "${RELEASE_ID}" ]]; then
         printGreen "Cannot create release but found existing release for ${OTA_VERSION}. ID=$RELEASE_ID"
       else
