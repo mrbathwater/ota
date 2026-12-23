@@ -19,10 +19,12 @@ on:
         description: Also build and publish a rootless OTA ('true'/'false')
         type: string
         default: 'false'
-      wksus:
-        description: Also build and publish an OTA with Wild KSU and SUSFS in the kernel ('true'/'false')
+      kernel-flavors:
+        description: >-
+          Also build and publish OTAs with a self-built kernel containing KernelSU and SUSFS.
+          JSON list of flavors, e.g. '["ksun"]'. See wksus/README.md
         type: string
-        default: 'false'
+        default: '[]'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -37,10 +39,10 @@ on:
         description: Also build and publish a rootless OTA (signed with the same keys)
         required: false
         type: boolean
-      wksus:
-        description: Also build and publish an OTA with Wild KSU and SUSFS in the kernel (takes hours)
+      kernel-flavors:
+        description: Also build OTAs with a self-built kernel (KernelSU + SUSFS). JSON list, e.g. ["ksun"] or ["ksun","wksus"]
         required: false
-        type: boolean
+        default: '[]'
       upload-test-ota:
         description: Upload OTA to test folder
         required: false
@@ -132,22 +134,23 @@ jobs:
             DEBUG=1 bash -c '. rooted-ota.sh && createAndReleaseRootedOta'
           fi
 
-  # The wksus flavor (Wild KSU + SUSFS, see wksus/README.md) needs its own kernel, which takes hours to build.
-  # It gets its own jobs, so that the other flavors of a new release are not held back by it and still get
+  # The flavors with KernelSU and SUSFS (see wksus/README.md) need their own kernel, which takes a while to build.
+  # They get their own jobs, so that the other flavors of a new release are not held back by it and still get
   # published when the kernel fails to build.
   #
   # This job builds third party kernel code. It deliberately has no access to the signing keys, all it hands over to
   # the next job are partition images with unsigned AVB footers.
-  wksus-kernel:
-    if: github.event_name == 'pull_request' || github.event.inputs.wksus == 'true' || inputs.wksus == 'true'
+  kernel-flavor-build:
+    if: github.event_name == 'pull_request' || (inputs.kernel-flavors != '' && inputs.kernel-flavors != '[]')
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pull requests test the flavor that is meant to be used
+        flavor: ${{ fromJSON(github.event_name == 'pull_request' && '["ksun"]' || inputs.kernel-flavors || '[]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
       contents: read
-    outputs:
-      needed: ${{ steps.check.outputs.needed }}
-      ota-version: ${{ steps.check.outputs.ota_version }}
-      device-id: ${{ steps.check.outputs.device_id }}
     steps:
       - name: Checkout this repository (rooted-ota.sh)
         uses: actions/checkout@v4
@@ -159,8 +162,8 @@ jobs:
           echo "OTA_VERSION=$(echo '${{ github.event.inputs.ota-version || '' }}' | xargs)" >> $GITHUB_ENV
           echo "FORCE_BUILD=$(echo '${{ github.event.inputs.force-build || '' }}' | xargs)" >> $GITHUB_ENV
           echo "UPLOAD_TEST_OTA=$(echo '${{ github.event.inputs.upload-test-ota || '' }}' | xargs)" >> $GITHUB_ENV
-          # Only look at the wksus flavor in this job
-          echo "WKSUS=true" >> $GITHUB_ENV
+          # Only look at this flavor in this job
+          echo "KERNEL_FLAVOR=${{ matrix.flavor }}" >> $GITHUB_ENV
           echo "SKIP_ROOTLESS=true" >> $GITHUB_ENV
 
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
@@ -193,8 +196,8 @@ jobs:
         id: cache
         uses: actions/cache@v4
         with:
-          path: .tmp/wksus-images
-          key: wksus-images-${{ steps.check.outputs.device_id }}-${{ steps.check.outputs.ota_version }}-${{ hashFiles('wksus/**', 'rooted-ota.sh') }}
+          path: .tmp/kernel-images
+          key: kernel-images-${{ matrix.flavor }}-${{ steps.check.outputs.device_id }}-${{ steps.check.outputs.ota_version }}-${{ hashFiles('wksus/**', 'rooted-ota.sh') }}
       - name: Free disk space for the kernel build
         if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -207,26 +210,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential libssl-dev libelf-dev rsync lz4 openssl python3 openssh-client unzip \
             qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
-      - name: Build kernel with Wild KSU and SUSFS
+      - name: Build kernel with KernelSU and SUSFS
         if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
         env:
           OTA_VERSION: ${{ steps.check.outputs.ota_version }}
         run: |
-          bash -c '. rooted-ota.sh && findLatestVersion && createWksusImages'
+          bash -c '. rooted-ota.sh && findLatestVersion && createKernelImages'
           # Only the images are needed from here on
-          rm -rf .tmp/wksus-build
+          rm -rf .tmp/kernel-build
       - name: Hand over kernel images to the release job
         if: steps.check.outputs.needed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: wksus-images-${{ steps.check.outputs.device_id }}
-          path: .tmp/wksus-images/
+          name: kernel-images-${{ matrix.flavor }}-${{ steps.check.outputs.device_id }}
+          path: .tmp/kernel-images/
           if-no-files-found: error
           retention-days: 7
 
-  wksus-release:
-    needs: wksus-kernel
-    if: needs.wksus-kernel.outputs.needed == 'true'
+  # Signs and publishes. Does nothing when the build job found the flavor released already (no images handed over).
+  kernel-flavor-release:
+    needs: kernel-flavor-build
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (inputs.kernel-flavors != '' && inputs.kernel-flavors != '[]')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pull requests test the flavor that is meant to be used
+        flavor: ${{ fromJSON(github.event_name == 'pull_request' && '["ksun"]' || inputs.kernel-flavors || '[]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -241,19 +250,18 @@ jobs:
           fetch-depth: 0 # Allow for switching to github-pages branch
       - name: Set inputs
         run: |
-          echo "DEVICE_ID=${{ needs.wksus-kernel.outputs.device-id }}" >> $GITHUB_ENV
-          # Exactly the version the kernel was built for
-          echo "OTA_VERSION=${{ needs.wksus-kernel.outputs.ota-version }}" >> $GITHUB_ENV
+          echo "DEVICE_ID=$(echo '${{ github.event.inputs.device-id || inputs.device-id || 'bluejay' }}' | xargs)" >> $GITHUB_ENV
           echo "FORCE_OTA_SERVER_UPLOAD=$(echo '${{ github.event.inputs.force-ota-server-upload || '' }}' | xargs)" >> $GITHUB_ENV
           echo "FORCE_BUILD=$(echo '${{ github.event.inputs.force-build || '' }}' | xargs)" >> $GITHUB_ENV
           echo "UPLOAD_TEST_OTA=$(echo '${{ github.event.inputs.upload-test-ota || '' }}' | xargs)" >> $GITHUB_ENV
           echo "SKIP_RELEASE=$(echo '${{ github.event.inputs.skip-release || '' }}' | xargs)" >> $GITHUB_ENV
-          # Only the wksus flavor in this job, the others are handled by build-device
-          echo "WKSUS=true" >> $GITHUB_ENV
+          # Only this flavor in this job, the others are handled by build-device
+          echo "KERNEL_FLAVOR=${{ matrix.flavor }}" >> $GITHUB_ENV
           echo "SKIP_ROOTLESS=true" >> $GITHUB_ENV
 
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             echo "Running on PR: Build without release"
+            echo "DEVICE_ID=bluejay" >> $GITHUB_ENV
             echo "FORCE_BUILD=true" >> $GITHUB_ENV
             echo "SKIP_RELEASE=true" >> $GITHUB_ENV
           fi
@@ -263,12 +271,26 @@ jobs:
             echo "$key_value_pair" >> $GITHUB_ENV
           done
       - run: sudo apt-get install -y jq curl git
-      - name: Get kernel images from the kernel job
+      - name: Get kernel images from the build job
         uses: actions/download-artifact@v4
         with:
-          name: wksus-images-${{ needs.wksus-kernel.outputs.device-id }}
-          path: .tmp/wksus-images/
+          # A pattern instead of a name: finding nothing is not an error
+          pattern: kernel-images-${{ matrix.flavor }}-${{ env.DEVICE_ID }}
+          merge-multiple: true
+          path: .tmp/kernel-images/
+      - name: Check for kernel images
+        id: images
+        run: |
+          info=$(find .tmp/kernel-images -name kernel-info.json 2> /dev/null | head -n1)
+          if [[ -z "$info" ]]; then
+            echo "No kernel images from the build job, nothing to release."
+            exit 0
+          fi
+          # Exactly the version the kernel was built for, not a newer one that was released in the meantime
+          echo "OTA_VERSION=$(jq -r .ota_version "$info")" >> $GITHUB_ENV
+          echo "needed=true" >> $GITHUB_OUTPUT
       - name: release
+        if: steps.images.outputs.needed == 'true'
         env:
           PASSPHRASE_AVB: ${{ secrets.PASSPHRASE_AVB }}
           PASSPHRASE_OTA: ${{ secrets.PASSPHRASE_OTA }}

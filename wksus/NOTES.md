@@ -49,30 +49,52 @@ Written 2026-12-23 as a handover. Read this before changing the flavor.
 12. Kernel build needs disk space freed on the GitHub runner, and the result is cached per OS version and
     hash of `wksus/**` plus `rooted-ota.sh`.
 
-## Decided next step
+## ksun: KernelSU-Next (added 2026-12-23, after wksus worked on the device)
 
-Wild KSU has been inactive since April 2026 and is stuck at SUSFS v2.0.0 (upstream is v2.4.0). Agreed plan:
+Wild KSU has been inactive since April 2026 and is stuck at SUSFS v2.0.0. `ksun` is the replacement:
+`pershoot/KernelSU-Next` branch `dev-susfs` (KernelSU-Next with built in SUSFS v2.4.0, rebased on KernelSU-Next
+`dev`) plus the kernel patch from `gitlab.com/pershoot/susfs4ksu` branch `gki-android14-6.1-dev`.
 
-1. Move to `pershoot/KernelSU-Next`, branch `dev-susfs`: KernelSU-Next with built in SUSFS v2.4.0, rebased
-   on KernelSU-Next dev (last 2026-12-18, integration commit `4700b065`). Its kernel side SUSFS patches are
-   in `gitlab.com/pershoot/susfs4ksu`, branch `gki-android14-6.1-dev`. The branch gets force pushed, so pin
-   commits. Manager becomes the KernelSU-Next one, check which signatures the kernel accepts
-   (`kernel/apk_sign.c`, there is a commit "Allow for more signature pairs").
-2. Fallback if that goes quiet: `tiann/KernelSU` plus `simonpunk/susfs4ksu` (also needs
-   `kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch` applied to KernelSU).
+State: builds, config and release string like stock, QEMU smoke test passes (KernelSU 33767, SUSFS v2.4.0),
+all 315 modules signed and verified, full signing run with throwaway keys verified, sidex15's `ksu_susfs`
+binary talks to the kernel in QEMU. NOT yet booted on a device.
+
+What it took, on top of the lessons above:
+
+13. The scripts are generic now: `KERNEL_FLAVOR` selects a set of pins (`KSU_*`, `SUSFS_*`) in
+    `rooted-ota.sh`, CI runs one build + release job pair per flavor (`kernel-flavors` in
+    `release-multiple.yaml`). `WKSUS=true` still works.
+14. KernelSU-Next's `kernel/include/uapi` is a symlink to `../../uapi`. The driver has to be copied with
+    `cp -rL`, otherwise the build fails on missing headers.
+15. Its version is 30000 + number of commits of the upstream commit the branch is based on
+    (`KSU_VERSION_BASE`), not of the branch head.
+16. SUSFS v2.4.0 needs three more context adaptations (two in `fs/stat.c`, one in
+    `security/selinux/selinuxfs.c`), the `trace/hooks/blk.h` one is no longer needed. Adaptations that find
+    no matching hunk are skipped, the strict apply still decides.
+17. The stock build script signs modules with `$(find out/ -name signing_key.pem)`. After moving the work dir
+    there were two keys, signing silently did nothing and 258 modules were unsigned. `build-kernel.sh` checks
+    for exactly one key now, `repack-images.py` caught it.
+18. Kernel manager signatures trusted by this branch: `0x3e6:79e59011...` (official KernelSU-Next manager,
+    checked against `KernelSU_Next_v3.4.2_33355-release.apk`) and `0x338:f26471a2...` (not identified).
+19. The kernel's manager interface (`KERNEL_SU_UAPI_VERSION`) is 7, the released v3.4.2 manager was built for
+    5. The changes are additions, but this is the first thing to suspect if the manager misbehaves.
+20. An unmerged pin bump is not built for the current OS version (assets are matched by flavor name), use
+    `force-build`.
+
+Fallback if pershoot's branch goes quiet: `tiann/KernelSU` plus `simonpunk/susfs4ksu` (also needs
+`kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch` applied to KernelSU).
 
 Not suitable for GrapheneOS: KernelSU-Next's SUSFS LKM (runtime inline hooking, and cannot load anyway),
 SukiSU-Nova (renamed SukiSU-Ultra, has the KPM loader), anything LKM based.
 
-Work to expect: new values for the three pins and the integration function in `build-kernel.sh`, more
-entries in `adapt-susfs-patch.py` (the v2.4.0 patch failed in 4 files in a first test), new expected
-versions for the smoke test, new manager and docs. Consider a second flavor name so `wksus` keeps working
-while the new one is tested. Before switching on the device: uninstall the Wild KSU manager, modules in
-`/data/adb` carry over.
+Once `ksun` has run on the device for a while: remove `"wksus"` from `kernel-flavors` in
+`release-multiple.yaml` and the `wksus` case in `rooted-ota.sh`. The `wksus` folder on gh-pages can stay or go.
 
 ## Open points
 
 - Only bluejay is supported, other devices need their own entry in `deviceConfig` (partition layout and
   build script differ).
+- pershoot force pushes `dev-susfs`. A pinned commit that GitHub has garbage collected fails the build with
+  `Commit ... is gone`. Mirroring the two repos would remove that dependency.
 - A failing SUSFS patch stalls the flavor on the old version until the adapt list is updated. There is no
   notification for that besides the red workflow run.

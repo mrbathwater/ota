@@ -39,6 +39,25 @@ ADAPTATIONS = [
         ' \tmnt->mnt.mnt_flags &= ~(MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL);\n',
         ' \tmnt->mnt.mnt_flags &= ~(MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL|MNT_UMOUNT);\n',
     ),
+    # The following ones are only needed for newer SUSFS (seen with v2.4.0), whose hunks have this context
+    (
+        'fs/stat.c',
+        '\t\t\t\t  STATX_ATTR_DAX |\n\t\t\t\t  STATX_ATTR_VERITY);\n',
+        ' \t\t\t\t  STATX_ATTR_DAX);\n \n \tmnt_userns = mnt_user_ns(path->mnt);\n+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n',
+        ' \t\t\t\t  STATX_ATTR_VERITY);\n \n \tmnt_userns = mnt_user_ns(path->mnt);\n+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n',
+    ),
+    (
+        'fs/stat.c',
+        '\terror = vfs_getattr(&path, stat, request_mask, flags);\n\tif (error)\n\t\tgoto out_path;\n',
+        ' \terror = vfs_getattr(&path, stat, request_mask, flags);\n \n+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n',
+        ' \terror = vfs_getattr(&path, stat, request_mask, flags);\n \tif (error)\n \t\tgoto out_path;\n \n+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n',
+    ),
+    (
+        'security/selinux/selinuxfs.c',
+        '#include "ima.h"\n#include "ss/services.h"\n#include "ss/symtab.h"\n',
+        ' #include "ima.h"\n \n+#ifdef CONFIG_KSU_SUSFS\n',
+        ' #include "ima.h"\n #include "ss/services.h"\n #include "ss/symtab.h"\n \n+#ifdef CONFIG_KSU_SUSFS\n',
+    ),
 ]
 
 
@@ -73,8 +92,10 @@ def main():
             source = (args.kernel / target).read_text()
             if marker not in source:
                 continue  # This kernel does not have the drift, leave the hunk alone
+            if section.count(old) == 0:
+                continue  # This SUSFS version has no hunk with that context. The strict apply decides if that is fine.
             if section.count(old) != 1:
-                sys.exit(f'{target}: expected exactly one occurrence of the context to adapt, '
+                sys.exit(f'{target}: expected at most one occurrence of the context to adapt, '
                          f'found {section.count(old)}. The SUSFS patch changed, review ADAPTATIONS.')
             section = section.replace(old, new)
             applied += 1

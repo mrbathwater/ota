@@ -42,7 +42,9 @@ jobs:
             rootless: 'true' # Also build + publish a rootless OTA (signed with the same keys), tokay only
           - device-id: bluejay # Pixel 6a
             magisk-preinit-device: sda8
-            wksus: 'true' # Also build + publish an OTA with Wild KSU and SUSFS in the kernel, bluejay only
+            # Also build + publish OTAs with KernelSU and SUSFS in a self-built kernel, bluejay only.
+            # ksun = KernelSU-Next, wksus = Wild KSU (unmaintained, kept until ksun has proven itself)
+            kernel-flavors: '["ksun", "wksus"]'
           - device-id: panther # Pixel 7
             magisk-preinit-device: sda8 
     uses: ./.github/workflows/release-single.yaml
@@ -51,4 +53,4 @@ jobs:
       device-id: ${{ matrix.device-id }}
       magisk-preinit-device: ${{ matrix.magisk-preinit-device }}
       rootless: ${{ matrix.rootless || 'false' }}
-      wksus: ${{ matrix.wksus || 'false' }}
+      kernel-flavors: ${{ matrix.kernel-flavors || '[]' }}
