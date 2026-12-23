@@ -6,3 +6,4 @@ Choose a flavor and set it as the URL in [Custota](https://github.com/chenxiaolo
 
 * [magisk](magisk)
 * [rootless](rootless)
+* [wksus](wksus)
