@@ -28,6 +28,8 @@ GITHUB_REPO=${GITHUB_REPO:-''}
 MAGISK_PREINIT_DEVICE=${MAGISK_PREINIT_DEVICE:-}
 # Skip creation of rootless OTA by setting to "true"
 SKIP_ROOTLESS=${SKIP_ROOTLESS:-'true'}
+# Create an OTA with a self-built kernel containing Wild KSU and SUSFS by setting to "true". See wksus/README.md
+WKSUS=${WKSUS:-'false'}
 # https://grapheneos.org/releases#stable-channel
 OTA_VERSION=${OTA_VERSION:-'latest'}
 
@@ -38,6 +40,17 @@ OTA_VERSION=${OTA_VERSION:-'latest'}
 # renovate: datasource=github-releases packageName=topjohnwu/Magisk versioning=semver-coerced
 DEFAULT_MAGISK_VERSION=v31.1
 MAGISK_VERSION=${MAGISK_VERSION:-${DEFAULT_MAGISK_VERSION}}
+
+# Wild KSU release built into the kernel of the wksus flavor. The manager app installed on the device has to be
+# from the same release. The commit makes sure that a moved tag cannot silently change what ends up in the kernel.
+# Find the latest release here: https://github.com/WildKernels/Wild_KSU/releases
+export WKSU_TAG=${WKSU_TAG:-v3.1.2}
+export WKSU_COMMIT=${WKSU_COMMIT:-95d59f6154b1d348adccf30c9bc0730593070bb4}
+# SUSFS consists of a kernel half (patch from this repo) and a KernelSU half, which Wild KSU ships itself.
+# So this MUST be the susfs4ksu commit that Wild KSU was last synced to, NOT the head of the branch.
+# For Wild KSU v3.1.2 that is SUSFS v2.0.0 ("kernel: SUSFS (10cf3421)" in Wild KSU's git log).
+# When bumping WKSU_TAG, find it with: git log --oneline --grep='SUSFS (' "$WKSU_TAG" | head -n1
+export SUSFS_COMMIT=${SUSFS_COMMIT:-10cf342182b00a3fd5690ca69ab0ccc9f8b664c2}
 
 SKIP_CLEANUP=${SKIP_CLEANUP:-''}
 
@@ -129,6 +142,10 @@ function createRootedOta() {
   findLatestVersion
   checkBuildNecessary
   downloadAndroidDependencies
+  if [[ "${POTENTIAL_ASSETS['wksus']+isset}" ]]; then
+    # No-op if the images already exist, e.g. because another CI job built them
+    createWksusImages
+  fi
   patchOTAs
 }
 
@@ -155,6 +172,11 @@ function checkBuildNecessary() {
     POTENTIAL_ASSETS['rootless']="${DEVICE_ID}-${OTA_VERSION}-${currentCommit}-rootless$(createAssetSuffix).zip"
   else
     printGreen "SKIP_ROOTLESS set, not creating rootless OTA"
+  fi
+
+  if [[ "$WKSUS" == 'true' ]]; then
+    # e.g. bluejay-2026121601-4647f74-wksus-v3.1.2.zip
+    POTENTIAL_ASSETS['wksus']="${DEVICE_ID}-${OTA_VERSION}-${currentCommit}-wksus-${WKSU_TAG}$(createAssetSuffix).zip"
   fi
 
   RELEASE_ID=''
@@ -324,7 +346,17 @@ function patchOTAs() {
       local args=()
 
       args+=("--output" "$targetFile")
-      args+=("--input" ".tmp/$OTA_TARGET.zip")
+      if [[ "$flavor" == 'wksus' ]]; then
+        # patch.py reads the images it modifies (e.g. vendor_boot) from its input OTA. The kernel modules live in
+        # some of those very images, so they have to be in the OTA before patch.py runs.
+        replaceKernelInOta ".tmp/$OTA_TARGET-wksus.zip"
+        args+=("--input" ".tmp/$OTA_TARGET-wksus.zip")
+        # That OTA is signed with our keys already, make sure that it really is what goes in
+        args+=("--verify-public-key-avb" ".tmp/wksus-avb_pkmd.bin")
+        args+=("--verify-cert-ota" "$CERT_OTA")
+      else
+        args+=("--input" ".tmp/$OTA_TARGET.zip")
+      fi
       args+=("--sign-key-avb" "$KEY_AVB")
       args+=("--sign-key-ota" "$KEY_OTA")
       args+=("--sign-cert-ota" "$CERT_OTA")
@@ -371,6 +403,87 @@ function patchOTAs() {
   done
 }
 
+# Folder containing the partition images with the Wild KSU + SUSFS kernel and its modules
+function wksusImagesDir() {
+  echo ".tmp/wksus-images/${DEVICE_ID}-${OTA_VERSION}"
+}
+
+# Builds GrapheneOS' kernel for DEVICE_ID with Wild KSU and SUSFS and puts it (and all its modules) into the
+# partition images of the OTA. Needs no signing keys, so that CI can run it in a job without secrets.
+# Requires findLatestVersion to be run first.
+function createWksusImages() {
+  local imagesDir workDir
+  imagesDir="$(wksusImagesDir)"
+  workDir="$PWD/.tmp/wksus-build" # Not .tmp/wksus, that is where createOtaServerData puts the flavor's JSON
+
+  if [[ -f "$imagesDir/kernel-info.json" ]]; then
+    printGreen "Kernel images already exist in $imagesDir, not building."
+    return
+  fi
+
+  downloadAndroidDependencies
+  downloadAvBroot
+  downloadAndVerifyFromChenxiaolong 'afsr' "$AFSR_VERSION"
+
+  rm -rf "$workDir/original" "$workDir/repack"
+  mkdir -p "$workDir"
+  .tmp/avbroot ota extract --input ".tmp/$OTA_TARGET.zip" --directory "$workDir/original" \
+    --partition boot --partition vendor_boot --partition vendor_dlkm
+
+  DEVICE_ID="$DEVICE_ID" OTA_VERSION="$OTA_VERSION" WKSUS_WORK_DIR="$workDir" WKSUS_OUT_DIR="$workDir/out" \
+    wksus/build-kernel.sh
+
+  # Boot the kernel in QEMU and talk to KernelSU and SUSFS, before it is offered to a device with locked bootloader
+  if [[ "${WKSUS_SKIP_SMOKE_TEST:-}" != 'true' ]]; then
+    wksus/smoke-test.sh "$workDir/out"
+  fi
+
+  PATH="$PWD/.tmp:$PATH" python3 wksus/repack-images.py --original "$workDir/original" --dist "$workDir/out/dist" \
+    --work "$workDir/repack" --output "$imagesDir"
+  cp "$workDir/out/kernel.config" "$imagesDir/"
+  # Written last: its existence marks the images as complete
+  cp "$workDir/out/kernel-info.json" "$imagesDir/"
+
+  printGreen "Created kernel images for $DEVICE_ID $OTA_VERSION in $imagesDir"
+}
+
+# Creates an OTA (signed with our keys) that equals the upstream OTA, except for the kernel and its modules
+function replaceKernelInOta() {
+  local outputFile="$1" imagesDir partition
+  imagesDir="$(wksusImagesDir)"
+
+  if [[ ! -f "$imagesDir/kernel-info.json" ]]; then
+    printRed "No kernel images found in $imagesDir. Run createWksusImages first."
+    exit 1
+  fi
+
+  local args=()
+  args+=("--input" ".tmp/$OTA_TARGET.zip")
+  args+=("--output" "$outputFile")
+  args+=("--key-avb" "$KEY_AVB")
+  args+=("--key-ota" "$KEY_OTA")
+  args+=("--cert-ota" "$CERT_OTA")
+  # Root lives in the kernel, there is nothing avbroot has to patch into the boot image
+  args+=("--rootless")
+  for partition in boot vendor_boot vendor_dlkm; do
+    args+=("--replace" "$partition" "$imagesDir/$partition.img")
+  done
+
+  local extractArgs=("--key" "$KEY_AVB" "--output" ".tmp/wksus-avb_pkmd.bin")
+  if [ -v PASSPHRASE_AVB ]; then
+    args+=("--pass-avb-env-var" "PASSPHRASE_AVB")
+    extractArgs+=("--pass-env-var" "PASSPHRASE_AVB")
+  fi
+  if [ -v PASSPHRASE_OTA ]; then
+    args+=("--pass-ota-env-var" "PASSPHRASE_OTA")
+  fi
+
+  .tmp/avbroot ota verify --input ".tmp/$OTA_TARGET.zip"
+  .tmp/avbroot ota patch "${args[@]}"
+  .tmp/avbroot key extract-avb "${extractArgs[@]}"
+  printGreen "Replaced kernel in ${outputFile}: $(jq -c . "$imagesDir/kernel-info.json")"
+}
+
 function base642key() {
   set +x # Don't expose secrets to log
   if [ -n "$KEY_AVB_BASE64" ]; then
@@ -398,6 +511,10 @@ function releaseOta() {
   for flavor in "${!POTENTIAL_ASSETS[@]}"; do
     local assetName="${POTENTIAL_ASSETS[$flavor]}"
     uploadFile ".tmp/$assetName" "$assetName" "application/zip"
+    if [[ "$flavor" == 'wksus' ]]; then
+      # Exact sources of the kernel inside this OTA
+      uploadFile "$(wksusImagesDir)/kernel-info.json" "${assetName%.zip}.kernel-info.json" "application/json"
+    fi
   done
 }
 
@@ -544,6 +661,9 @@ function uploadOtaServerData() {
       uploadFile "${base_dir}/.tmp/${POTENTIAL_ASSET_NAME}.csig" "$POTENTIAL_ASSET_NAME.csig" "application/octet-stream"
       
       mkdir -p "${folderPrefix}${flavor}"
+      if [[ -z "${folderPrefix}" ]] && [[ "$SKIP_OTA_SERVER_UPLOAD" != 'true' ]]; then
+        addFlavorToOtaServerPage "${flavor}"
+      fi
       # update only, if current $DEVICE_ID.json does not contain $OTA_VERSION
       # We don't want to trigger users to upgrade on new commits from this repo or new magisk versions
       # They can manually upgrade by downloading the OTAs from the releases and "adb sideload" them
@@ -575,6 +695,27 @@ function uploadOtaServerData() {
     # Switch back to the original branch
     git checkout "$current_branch"
   )
+}
+
+# Makes a flavor that is published for the first time show up on the OTA server's web page:
+# https://<user>.github.io/<repo>/ lists it and https://<user>.github.io/<repo>/<flavor> shows its Custota URL.
+# Has to be called in the root of the gh-pages branch. No-op for flavors that are on the page already.
+function addFlavorToOtaServerPage() {
+  local flavor="$1" owner pagesUrl
+  # e.g. mrbathwater/ota -> https://mrbathwater.github.io/ota
+  owner="${GITHUB_REPO%%/*}"
+  pagesUrl="https://${owner,,}.github.io/${GITHUB_REPO#*/}"
+
+  if [[ ! -f "${flavor}/README.md" ]]; then
+    printf '# %s\n\nCustota OTA URL: `%s/%s`\n' "${flavor}" "${pagesUrl}" "${flavor}" > "${flavor}/README.md"
+    git add "${flavor}/README.md"
+  fi
+  if [[ -f README.md ]] && ! grep -qF "* [${flavor}](${flavor})" README.md; then
+    # Make sure the list entry starts on its own line, even if the file does not end with a newline
+    [[ -z "$(tail -c1 README.md)" ]] || echo >> README.md
+    echo "* [${flavor}](${flavor})" >> README.md
+    git add README.md
+  fi
 }
 
 # Returns 0 (true) if the OTA referenced by the given device JSON is not (or no longer) an asset of the current release
