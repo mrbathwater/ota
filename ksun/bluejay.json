@@ -1,0 +1,7 @@
+{
+  "version": 2,
+  "full": {
+    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026121601/bluejay-2026121601-5b1985c-ksun-v3.4.2-ca03c0f.zip",
+    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026121601/bluejay-2026121601-5b1985c-ksun-v3.4.2-ca03c0f.zip.csig"
+  }
+}
