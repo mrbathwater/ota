@@ -28,8 +28,12 @@ GITHUB_REPO=${GITHUB_REPO:-''}
 MAGISK_PREINIT_DEVICE=${MAGISK_PREINIT_DEVICE:-}
 # Skip creation of rootless OTA by setting to "true"
 SKIP_ROOTLESS=${SKIP_ROOTLESS:-'true'}
-# Create an OTA with a self-built kernel containing Wild KSU and SUSFS by setting to "true". See wksus/README.md
+# Create an OTA with a self-built kernel containing a KernelSU variant and SUSFS, by setting to the name of the
+# flavor: "ksun" (KernelSU-Next) or "wksus" (Wild KSU). One per run. See wksus/README.md
+KERNEL_FLAVOR=${KERNEL_FLAVOR:-}
+# Older name for KERNEL_FLAVOR=wksus
 WKSUS=${WKSUS:-'false'}
+if [[ -z "$KERNEL_FLAVOR" && "$WKSUS" == 'true' ]]; then KERNEL_FLAVOR='wksus'; fi
 # https://grapheneos.org/releases#stable-channel
 OTA_VERSION=${OTA_VERSION:-'latest'}
 
@@ -41,16 +45,41 @@ OTA_VERSION=${OTA_VERSION:-'latest'}
 DEFAULT_MAGISK_VERSION=v31.1
 MAGISK_VERSION=${MAGISK_VERSION:-${DEFAULT_MAGISK_VERSION}}
 
-# Wild KSU release built into the kernel of the wksus flavor. The manager app installed on the device has to be
-# from the same release. The commit makes sure that a moved tag cannot silently change what ends up in the kernel.
-# Find the latest release here: https://github.com/WildKernels/Wild_KSU/releases
-export WKSU_TAG=${WKSU_TAG:-v3.1.2}
-export WKSU_COMMIT=${WKSU_COMMIT:-95d59f6154b1d348adccf30c9bc0730593070bb4}
-# SUSFS consists of a kernel half (patch from this repo) and a KernelSU half, which Wild KSU ships itself.
-# So this MUST be the susfs4ksu commit that Wild KSU was last synced to, NOT the head of the branch.
-# For Wild KSU v3.1.2 that is SUSFS v2.0.0 ("kernel: SUSFS (10cf3421)" in Wild KSU's git log).
-# When bumping WKSU_TAG, find it with: git log --oneline --grep='SUSFS (' "$WKSU_TAG" | head -n1
-export SUSFS_COMMIT=${SUSFS_COMMIT:-10cf342182b00a3fd5690ca69ab0ccc9f8b664c2}
+# What goes into the kernel of the flavors with a self-built kernel. Everything is pinned by commit: SUSFS consists
+# of a kernel half (patch from SUSFS_REPO) and a KernelSU half (inside KSU_REPO) that only fit together when they
+# are from the same point in time. The manager app on the device has to be the one of the KernelSU variant.
+case "$KERNEL_FLAVOR" in
+  ksun)
+    # KernelSU-Next with SUSFS built in, as maintained by pershoot on top of KernelSU-Next's dev branch.
+    # That branch is rebased (force pushed) regularly. To update, take the head of dev-susfs as KSU_COMMIT, the
+    # head of gki-android14-6.1-dev as SUSFS_COMMIT and find the other two with:
+    #   git merge-base "$KSU_COMMIT" origin/dev    and    git describe --tags --abbrev=0 "$KSU_VERSION_BASE"
+    export KSU_NAME=${KSU_NAME:-KernelSU-Next}
+    export KSU_REPO=${KSU_REPO:-https://github.com/pershoot/KernelSU-Next.git}
+    export KSU_COMMIT=${KSU_COMMIT:-ca03c0f9b08dbf74694f3f5480bb39c9df3c43f2}
+    export KSU_VERSION_BASE=${KSU_VERSION_BASE:-637c18ba359ea6e63bb7d32e1876853513dc447c}
+    export KSU_TAG=${KSU_TAG:-v3.4.2}
+    export SUSFS_REPO=${SUSFS_REPO:-https://gitlab.com/pershoot/susfs4ksu.git}
+    export SUSFS_COMMIT=${SUSFS_COMMIT:-11a98915f8273cc5f4e2e680b791db7886432551}
+    ;;
+  wksus)
+    # Wild KSU release. Find the latest here: https://github.com/WildKernels/Wild_KSU/releases
+    # SUSFS_COMMIT MUST be the susfs4ksu commit that Wild KSU was last synced to, NOT the head of the branch.
+    # For v3.1.2 that is SUSFS v2.0.0. Find it with: git log --oneline --grep='SUSFS (' "$KSU_TAG" | head -n1
+    export KSU_NAME=${KSU_NAME:-Wild KSU}
+    export KSU_REPO=${KSU_REPO:-https://github.com/WildKernels/Wild_KSU.git}
+    export KSU_COMMIT=${KSU_COMMIT:-95d59f6154b1d348adccf30c9bc0730593070bb4}
+    export KSU_VERSION_BASE=${KSU_VERSION_BASE:-$KSU_COMMIT}
+    export KSU_TAG=${KSU_TAG:-v3.1.2}
+    export SUSFS_REPO=${SUSFS_REPO:-https://gitlab.com/simonpunk/susfs4ksu.git}
+    export SUSFS_COMMIT=${SUSFS_COMMIT:-10cf342182b00a3fd5690ca69ab0ccc9f8b664c2}
+    ;;
+  '') ;;
+  *)
+    echo "Unknown KERNEL_FLAVOR '$KERNEL_FLAVOR'" >&2
+    exit 1
+    ;;
+esac
 
 SKIP_CLEANUP=${SKIP_CLEANUP:-''}
 
@@ -142,9 +171,9 @@ function createRootedOta() {
   findLatestVersion
   checkBuildNecessary
   downloadAndroidDependencies
-  if [[ "${POTENTIAL_ASSETS['wksus']+isset}" ]]; then
+  if [[ -n "$KERNEL_FLAVOR" && "${POTENTIAL_ASSETS[$KERNEL_FLAVOR]+isset}" ]]; then
     # No-op if the images already exist, e.g. because another CI job built them
-    createWksusImages
+    createKernelImages
   fi
   patchOTAs
 }
@@ -174,9 +203,9 @@ function checkBuildNecessary() {
     printGreen "SKIP_ROOTLESS set, not creating rootless OTA"
   fi
 
-  if [[ "$WKSUS" == 'true' ]]; then
-    # e.g. bluejay-2026121601-4647f74-wksus-v3.1.2.zip
-    POTENTIAL_ASSETS['wksus']="${DEVICE_ID}-${OTA_VERSION}-${currentCommit}-wksus-${WKSU_TAG}$(createAssetSuffix).zip"
+  if [[ -n "$KERNEL_FLAVOR" ]]; then
+    # e.g. bluejay-2026121601-4647f74-ksun-v3.4.2-ca03c0f.zip
+    POTENTIAL_ASSETS[$KERNEL_FLAVOR]="${DEVICE_ID}-${OTA_VERSION}-${currentCommit}-${KERNEL_FLAVOR}-${KSU_TAG}-${KSU_COMMIT:0:7}$(createAssetSuffix).zip"
   fi
 
   RELEASE_ID=''
@@ -346,13 +375,13 @@ function patchOTAs() {
       local args=()
 
       args+=("--output" "$targetFile")
-      if [[ "$flavor" == 'wksus' ]]; then
+      if [[ "$flavor" == "$KERNEL_FLAVOR" ]]; then
         # patch.py reads the images it modifies (e.g. vendor_boot) from its input OTA. The kernel modules live in
         # some of those very images, so they have to be in the OTA before patch.py runs.
-        replaceKernelInOta ".tmp/$OTA_TARGET-wksus.zip"
-        args+=("--input" ".tmp/$OTA_TARGET-wksus.zip")
+        replaceKernelInOta ".tmp/$OTA_TARGET-$flavor.zip"
+        args+=("--input" ".tmp/$OTA_TARGET-$flavor.zip")
         # That OTA is signed with our keys already, make sure that it really is what goes in
-        args+=("--verify-public-key-avb" ".tmp/wksus-avb_pkmd.bin")
+        args+=("--verify-public-key-avb" ".tmp/kernel-flavor-avb_pkmd.bin")
         args+=("--verify-cert-ota" "$CERT_OTA")
       else
         args+=("--input" ".tmp/$OTA_TARGET.zip")
@@ -403,18 +432,18 @@ function patchOTAs() {
   done
 }
 
-# Folder containing the partition images with the Wild KSU + SUSFS kernel and its modules
-function wksusImagesDir() {
-  echo ".tmp/wksus-images/${DEVICE_ID}-${OTA_VERSION}"
+# Folder containing the partition images with the self-built kernel of KERNEL_FLAVOR and its modules
+function kernelImagesDir() {
+  echo ".tmp/kernel-images/${KERNEL_FLAVOR}-${DEVICE_ID}-${OTA_VERSION}-${KSU_COMMIT:0:7}"
 }
 
-# Builds GrapheneOS' kernel for DEVICE_ID with Wild KSU and SUSFS and puts it (and all its modules) into the
+# Builds GrapheneOS' kernel for DEVICE_ID with the KernelSU variant of KERNEL_FLAVOR and SUSFS and puts it (and all its modules) into the
 # partition images of the OTA. Needs no signing keys, so that CI can run it in a job without secrets.
 # Requires findLatestVersion to be run first.
-function createWksusImages() {
+function createKernelImages() {
   local imagesDir workDir
-  imagesDir="$(wksusImagesDir)"
-  workDir="$PWD/.tmp/wksus-build" # Not .tmp/wksus, that is where createOtaServerData puts the flavor's JSON
+  imagesDir="$(kernelImagesDir)"
+  workDir="$PWD/.tmp/kernel-build" # Not .tmp/<flavor>, that is where createOtaServerData puts the flavor's JSON
 
   if [[ -f "$imagesDir/kernel-info.json" ]]; then
     printGreen "Kernel images already exist in $imagesDir, not building."
@@ -450,10 +479,10 @@ function createWksusImages() {
 # Creates an OTA (signed with our keys) that equals the upstream OTA, except for the kernel and its modules
 function replaceKernelInOta() {
   local outputFile="$1" imagesDir partition
-  imagesDir="$(wksusImagesDir)"
+  imagesDir="$(kernelImagesDir)"
 
   if [[ ! -f "$imagesDir/kernel-info.json" ]]; then
-    printRed "No kernel images found in $imagesDir. Run createWksusImages first."
+    printRed "No kernel images found in $imagesDir. Run createKernelImages first."
     exit 1
   fi
 
@@ -469,7 +498,7 @@ function replaceKernelInOta() {
     args+=("--replace" "$partition" "$imagesDir/$partition.img")
   done
 
-  local extractArgs=("--key" "$KEY_AVB" "--output" ".tmp/wksus-avb_pkmd.bin")
+  local extractArgs=("--key" "$KEY_AVB" "--output" ".tmp/kernel-flavor-avb_pkmd.bin")
   if [ -v PASSPHRASE_AVB ]; then
     args+=("--pass-avb-env-var" "PASSPHRASE_AVB")
     extractArgs+=("--pass-env-var" "PASSPHRASE_AVB")
@@ -511,9 +540,9 @@ function releaseOta() {
   for flavor in "${!POTENTIAL_ASSETS[@]}"; do
     local assetName="${POTENTIAL_ASSETS[$flavor]}"
     uploadFile ".tmp/$assetName" "$assetName" "application/zip"
-    if [[ "$flavor" == 'wksus' ]]; then
+    if [[ "$flavor" == "$KERNEL_FLAVOR" ]]; then
       # Exact sources of the kernel inside this OTA
-      uploadFile "$(wksusImagesDir)/kernel-info.json" "${assetName%.zip}.kernel-info.json" "application/json"
+      uploadFile "$(kernelImagesDir)/kernel-info.json" "${assetName%.zip}.kernel-info.json" "application/json"
     fi
   done
 }

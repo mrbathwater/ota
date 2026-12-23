@@ -24,7 +24,7 @@ aarch64-linux-gnu-gcc -static -O1 -Wall -o "$WORK_DIR/root/init" "$SCRIPT_DIR/sm
 
 # Unknown parameters with a value are passed to init as environment variables
 append="console=ttyAMA0 panic=-1 expected_release=$(info kernel_release)"
-append+=" expected_ksu=$(info wild_ksu_version) expected_susfs=$(info susfs_version)"
+append+=" expected_ksu=$(info ksu_version) expected_susfs=$(info susfs_version)"
 
 # -cpu max without the (slow to emulate) default pointer authentication algorithm
 timeout 600 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,pauth-impdef=on -smp 2 -m 2048 \

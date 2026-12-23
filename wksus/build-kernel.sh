@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds the GrapheneOS kernel of a Pixel with Wild KSU and SUSFS built in.
+# Builds the GrapheneOS kernel of a Pixel with a KernelSU variant and SUSFS built in.
 #
 # The result (kernel image and every kernel module, all built and signed together) is written to
 # ${WKSUS_OUT_DIR}. repack-images.py turns it into partition images for "avbroot ota patch --replace".
@@ -20,11 +20,15 @@ WKSUS_OUT_DIR=${WKSUS_OUT_DIR:-"$WKSUS_WORK_DIR/out"}
 # Extra arguments for bazel, e.g. "--jobs=2 --local_cpu_resources=2" on small machines
 WKSUS_BAZEL_ARGS=${WKSUS_BAZEL_ARGS:-}
 
-# Versions of Wild KSU and SUSFS. They are pinned (and explained) in rooted-ota.sh, which calls this script.
-WKSU_REPO=${WKSU_REPO:-https://github.com/WildKernels/Wild_KSU.git}
-WKSU_TAG=${WKSU_TAG:-}
-WKSU_COMMIT=${WKSU_COMMIT:-}
-SUSFS_REPO=${SUSFS_REPO:-https://gitlab.com/simonpunk/susfs4ksu.git}
+# KernelSU variant and SUSFS. They are pinned (and explained) per flavor in rooted-ota.sh, which calls this script.
+KSU_NAME=${KSU_NAME:-}
+KSU_REPO=${KSU_REPO:-}
+KSU_TAG=${KSU_TAG:-}
+KSU_COMMIT=${KSU_COMMIT:-}
+# Commit whose number of ancestors is the KernelSU version. For forks that carry their changes on top of an
+# upstream branch this is the upstream commit they are based on, so the version matches upstream's managers.
+KSU_VERSION_BASE=${KSU_VERSION_BASE:-$KSU_COMMIT}
+SUSFS_REPO=${SUSFS_REPO:-}
 SUSFS_COMMIT=${SUSFS_COMMIT:-}
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,7 +51,7 @@ function deviceConfig() {
       SUSFS_PATCH=50_add_susfs_in_gki-android14-6.1.patch
       ;;
     *)
-      fail "Device '$DEVICE_ID' is not supported by the wksus flavor (yet)"
+      fail "Device '$DEVICE_ID' is not supported by the self-built kernel flavors (yet)"
       ;;
   esac
   KERNEL_DIST="$WKSUS_WORK_DIR/kernel/out/$DEVICE_ID/dist"
@@ -96,51 +100,63 @@ function fetchSources() {
   git -C "$KERNEL_SRC" reset -q --hard
   git -C "$KERNEL_SRC" clean -q -fdx
 
-  if [[ ! -d "$WKSUS_WORK_DIR/Wild_KSU" ]]; then
+  local ksu="$WKSUS_WORK_DIR/ksu" susfs="$WKSUS_WORK_DIR/susfs4ksu" commit
+  # The work dir is shared by all flavors, sources of another flavor are replaced
+  if [[ -d "$ksu" && "$(git -C "$ksu" config --get remote.origin.url)" != "$KSU_REPO" ]]; then rm -rf "$ksu"; fi
+  if [[ -d "$susfs" && "$(git -C "$susfs" rev-parse HEAD)" != "$SUSFS_COMMIT" ]]; then rm -rf "$susfs"; fi
+  if [[ ! -d "$ksu" ]]; then
     # Full history: the KernelSU version is derived from the number of commits
-    print "Cloning $WKSU_REPO at $WKSU_TAG"
-    git clone -q "$WKSU_REPO" "$WKSUS_WORK_DIR/Wild_KSU"
+    print "Cloning $KSU_REPO"
+    git clone -q "$KSU_REPO" "$ksu"
   fi
-  git -C "$WKSUS_WORK_DIR/Wild_KSU" checkout -q --detach "$WKSU_COMMIT"
-  [[ "$(git -C "$WKSUS_WORK_DIR/Wild_KSU" rev-parse "refs/tags/$WKSU_TAG^{commit}")" == "$WKSU_COMMIT" ]] ||
-    fail "Wild KSU tag $WKSU_TAG no longer points to $WKSU_COMMIT"
+  for commit in "$KSU_COMMIT" "$KSU_VERSION_BASE"; do
+    # A pinned commit of a branch that was force pushed since is on no branch any more, ask for it by ID
+    git -C "$ksu" cat-file -e "$commit^{commit}" 2> /dev/null || git -C "$ksu" fetch -q --tags origin "$commit" ||
+      fail "Commit $commit is gone from $KSU_REPO. Pin a newer one in rooted-ota.sh."
+  done
+  git -C "$ksu" checkout -q --detach "$KSU_COMMIT"
+  git -C "$ksu" merge-base --is-ancestor "$KSU_VERSION_BASE" "$KSU_COMMIT" ||
+    fail "$KSU_VERSION_BASE is not an ancestor of $KSU_COMMIT"
+  [[ "$(git -C "$ksu" describe --tags --abbrev=0 "$KSU_VERSION_BASE")" == "$KSU_TAG" ]] ||
+    fail "$KSU_NAME tag $KSU_TAG is not the latest tag of $KSU_VERSION_BASE"
 
-  if [[ ! -d "$WKSUS_WORK_DIR/susfs4ksu" ]]; then
+  if [[ ! -d "$susfs" ]]; then
     print "Fetching $SUSFS_REPO at $SUSFS_COMMIT"
-    fetchCommit "$SUSFS_REPO" "$SUSFS_COMMIT" "$WKSUS_WORK_DIR/susfs4ksu"
+    fetchCommit "$SUSFS_REPO" "$SUSFS_COMMIT" "$susfs"
   fi
-  [[ "$(git -C "$WKSUS_WORK_DIR/susfs4ksu" rev-parse HEAD)" == "$SUSFS_COMMIT" ]] ||
-    fail "$WKSUS_WORK_DIR/susfs4ksu is not at $SUSFS_COMMIT. Delete it to start over."
 }
 
-function integrateWildKsu() {
-  local ksu="$WKSUS_WORK_DIR/Wild_KSU" driver="$KERNEL_SRC/drivers/kernelsu"
+function integrateKsu() {
+  local ksu="$WKSUS_WORK_DIR/ksu" count driver="$KERNEL_SRC/drivers/kernelsu"
 
-  # A real directory instead of the symlink Wild KSU's setup.sh creates: the Bazel sandbox only sees files
+  # A real directory instead of the symlink KernelSU's setup.sh creates: the Bazel sandbox only sees files
   # that live inside the kernel tree.
-  cp -r "$ksu/kernel" "$driver"
+  # -L: KernelSU-Next's kernel/include/uapi is a symlink to a directory outside of kernel/
+  cp -rL "$ksu/kernel" "$driver"
+  if find "$driver" -type l | grep -q .; then fail "Dangling symlinks in $driver"; fi
 
   # Without a git repository the driver would fall back to version 1, which every manager rejects.
   # Pin the same values its Kbuild computes from git (30000 + number of commits, latest tag).
-  KSU_VERSION=$((30000 + $(git -C "$ksu" rev-list --count HEAD)))
-  python3 - "$driver/Kbuild" "$(git -C "$ksu" rev-list --count HEAD)" "$WKSU_TAG" <<'PY'
+  count=$(git -C "$ksu" rev-list --count "$KSU_VERSION_BASE")
+  KSU_VERSION=$((30000 + count))
+  python3 - "$driver/Kbuild" "$count" "$KSU_TAG" <<'PY'
 import sys
 path, count, tag = sys.argv[1:]
 text = open(path).read()
 start, end = '# Try to detect Git repo intelligently\n', '# Calculate version if git version is available\n'
 if text.count(start) != 1 or text.count(end) != 1 or text.index(start) > text.index(end):
-    sys.exit('Wild KSU Kbuild: version detection block not found, review integrateWildKsu')
-pinned = (f'# wksus: pinned, the kernel is not built from a Wild KSU git checkout\n'
+    sys.exit('KernelSU Kbuild: version detection block not found, review integrateKsu')
+pinned = (f'# Pinned, the kernel is not built from a KernelSU git checkout\n'
           f'KSU_GIT_VERSION := {count}\nKSU_GIT_TAG := {tag}\nKSU_GIT_VERSION_VALID := 1\n\n')
 open(path, 'w').write(text[:text.index(start)] + pinned + text[text.index(end):])
 PY
 
   # shellcheck disable=SC2016 # $(CONFIG_KSU) is for make, not for the shell
   printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$KERNEL_SRC/drivers/Makefile"
-  # Same edit as Wild KSU's setup.sh: source the Kconfig right before the final "endmenu"
+  # Same edit as KernelSU's setup.sh: source the Kconfig right before the final "endmenu"
   [[ "$(grep -c '^endmenu$' "$KERNEL_SRC/drivers/Kconfig")" == 1 ]] || fail "drivers/Kconfig: expected one endmenu"
   sed -i '/^endmenu$/i source "drivers/kernelsu/Kconfig"\n' "$KERNEL_SRC/drivers/Kconfig"
-  print "Integrated Wild KSU $WKSU_TAG (version $KSU_VERSION)"
+  print "Integrated $KSU_NAME $KSU_TAG (version $KSU_VERSION, commit ${KSU_COMMIT:0:12})"
 }
 
 function integrateSusfs() {
@@ -161,7 +177,7 @@ function integrateSusfs() {
 # The release string of the official kernel ends with the commit of its sources, e.g. 6.1.194-android14-11-g514632557abd.
 # The build asks git for it and appends "-dirty" when tracked files are modified, which would announce the
 # modification to everything that calls uname. Our kernel is built from these very sources, so tell git to not look at
-# the files we patched. New files (Wild KSU, susfs.c) are untracked and ignored by that check anyway.
+# the files we patched. New files (KernelSU, susfs.c) are untracked and ignored by that check anyway.
 # What really is in the kernel is recorded in kernel-info.json.
 function keepStockKernelRelease() {
   git -C "$KERNEL_SRC" diff --name-only | xargs -r -d '\n' git -C "$KERNEL_SRC" update-index --assume-unchanged
@@ -178,6 +194,10 @@ function buildKernel() {
     export KLEAF_REPO_MANIFEST=aosp_manifest.xml
     # shellcheck disable=SC2086
     "./build_${DEVICE_ID}.sh" $WKSUS_BAZEL_ARGS
+    # The build script signs the modules with whatever "find out/ -name signing_key.pem" returns. Outputs of a
+    # build in another location (work dir moved) make that two keys and the signing silently does nothing.
+    [[ "$(find out/ -type f -name signing_key.pem | wc -l)" == 1 ]] ||
+      fail "Expected exactly one module signing key in $KERNEL_ROOT/out. Delete that folder and build again."
   )
   [[ -f "$KERNEL_DIST/Image.lz4" ]] || fail "Build did not produce $KERNEL_DIST/Image.lz4"
 }
@@ -196,7 +216,7 @@ function verifyKernel() {
   [[ -n "$KERNEL_RELEASE" ]] || fail "Cannot find the kernel release string in the image"
   [[ "$KERNEL_RELEASE" == *"$EXPECTED_KERNEL_RELEASE_SUFFIX" ]] ||
     fail "Kernel release $KERNEL_RELEASE does not end with $EXPECTED_KERNEL_RELEASE_SUFFIX like the official kernel"
-  print "Kernel $KERNEL_RELEASE has Wild KSU and SUSFS built in"
+  print "Kernel $KERNEL_RELEASE has $KSU_NAME and SUSFS built in"
 }
 
 function collectOutput() {
@@ -217,9 +237,12 @@ function collectOutput() {
   "kernel_wrapper_commit": "$(git -C "$KERNEL_ROOT" rev-parse HEAD)",
   "kernel_commit": "$(git -C "$KERNEL_SRC" rev-parse HEAD)",
   "kernel_release": "$KERNEL_RELEASE",
-  "wild_ksu_tag": "$WKSU_TAG",
-  "wild_ksu_commit": "$WKSU_COMMIT",
-  "wild_ksu_version": $KSU_VERSION,
+  "ksu_name": "$KSU_NAME",
+  "ksu_repo": "$KSU_REPO",
+  "ksu_tag": "$KSU_TAG",
+  "ksu_commit": "$KSU_COMMIT",
+  "ksu_version": $KSU_VERSION,
+  "susfs_repo": "$SUSFS_REPO",
   "susfs_commit": "$SUSFS_COMMIT",
   "susfs_version": "$SUSFS_VERSION"
 }
@@ -230,13 +253,13 @@ JSON
 
 function prepareSources() {
   local var
-  for var in DEVICE_ID OTA_VERSION WKSU_TAG WKSU_COMMIT SUSFS_COMMIT; do
+  for var in DEVICE_ID OTA_VERSION KSU_NAME KSU_REPO KSU_TAG KSU_COMMIT SUSFS_REPO SUSFS_COMMIT; do
     [[ -n "${!var}" ]] || fail "Missing mandatory param $var. This script is meant to be called by rooted-ota.sh."
   done
   mkdir -p "$WKSUS_WORK_DIR"
   deviceConfig
   fetchSources
-  integrateWildKsu
+  integrateKsu
   integrateSusfs
   keepStockKernelRelease
 }
