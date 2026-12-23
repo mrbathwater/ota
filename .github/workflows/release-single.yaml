@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/release-single.yaml
       - rooted-ota.sh
+      - wksus/**
 
   workflow_call:
     inputs:
@@ -16,6 +17,10 @@ on:
         default: ''
       rootless:
         description: Also build and publish a rootless OTA ('true'/'false')
+        type: string
+        default: 'false'
+      wksus:
+        description: Also build and publish an OTA with Wild KSU and SUSFS in the kernel ('true'/'false')
         type: string
         default: 'false'
 
@@ -30,6 +35,10 @@ on:
         required: false
       rootless:
         description: Also build and publish a rootless OTA (signed with the same keys)
+        required: false
+        type: boolean
+      wksus:
+        description: Also build and publish an OTA with Wild KSU and SUSFS in the kernel (takes hours)
         required: false
         type: boolean
       upload-test-ota:
@@ -106,6 +115,159 @@ jobs:
             echo "$key_value_pair" >> $GITHUB_ENV
           done
       - run: sudo apt-get install -y jq curl git
+      - name: release
+        env:
+          PASSPHRASE_AVB: ${{ secrets.PASSPHRASE_AVB }}
+          PASSPHRASE_OTA: ${{ secrets.PASSPHRASE_OTA }}
+          KEY_AVB_BASE64: ${{ secrets.KEY_AVB_BASE64 }}
+          CERT_OTA_BASE64: ${{ secrets.CERT_OTA_BASE64 }}
+          KEY_OTA_BASE64: ${{ secrets.KEY_OTA_BASE64 }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          PAGES_REPO_FOLDER: 'ota'
+        run: |
+          if [[ $SKIP_RELEASE == 'true' ]]; then
+            DEBUG=1 bash -c '. rooted-ota.sh && createRootedOta && createOtaServerData'
+          else
+            DEBUG=1 bash -c '. rooted-ota.sh && createAndReleaseRootedOta'
+          fi
+
+  # The wksus flavor (Wild KSU + SUSFS, see wksus/README.md) needs its own kernel, which takes hours to build.
+  # It gets its own jobs, so that the other flavors of a new release are not held back by it and still get
+  # published when the kernel fails to build.
+  #
+  # This job builds third party kernel code. It deliberately has no access to the signing keys, all it hands over to
+  # the next job are partition images with unsigned AVB footers.
+  wksus-kernel:
+    if: github.event_name == 'pull_request' || github.event.inputs.wksus == 'true' || inputs.wksus == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+      ota-version: ${{ steps.check.outputs.ota_version }}
+      device-id: ${{ steps.check.outputs.device_id }}
+    steps:
+      - name: Checkout this repository (rooted-ota.sh)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Set inputs
+        run: |
+          echo "DEVICE_ID=$(echo '${{ github.event.inputs.device-id || inputs.device-id || 'bluejay' }}' | xargs)" >> $GITHUB_ENV
+          echo "OTA_VERSION=$(echo '${{ github.event.inputs.ota-version || '' }}' | xargs)" >> $GITHUB_ENV
+          echo "FORCE_BUILD=$(echo '${{ github.event.inputs.force-build || '' }}' | xargs)" >> $GITHUB_ENV
+          echo "UPLOAD_TEST_OTA=$(echo '${{ github.event.inputs.upload-test-ota || '' }}' | xargs)" >> $GITHUB_ENV
+          # Only look at the wksus flavor in this job
+          echo "WKSUS=true" >> $GITHUB_ENV
+          echo "SKIP_ROOTLESS=true" >> $GITHUB_ENV
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "Running on PR: Build kernel for test device bluejay"
+            echo "DEVICE_ID=bluejay" >> $GITHUB_ENV
+            echo "FORCE_BUILD=true" >> $GITHUB_ENV
+          fi
+
+          IFS=' ' read -r -a env_vars <<< '${{ github.event.inputs.additional-env || '' }}'
+          for key_value_pair in "${env_vars[@]}"; do
+            echo "$key_value_pair" >> $GITHUB_ENV
+          done
+      - run: sudo apt-get install -y jq curl git
+      - name: Check if this flavor still has to be built for the latest version
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+        # checkBuildNecessary exits right away if the asset is released already, so no output means not needed.
+        # The version is handed to the next job, it must not pick a newer one that was released in the meantime.
+        run: |
+          bash -c '. rooted-ota.sh && findLatestVersion && checkBuildNecessary \
+            && echo "ota_version=$OTA_VERSION" >> $GITHUB_OUTPUT \
+            && echo "device_id=$DEVICE_ID" >> $GITHUB_OUTPUT \
+            && echo "needed=true" >> $GITHUB_OUTPUT'
+      # A kernel only depends on the OS version and on what is in these files. Re-runs and overlapping runs
+      # (schedule, push) for the same version then take minutes instead of hours.
+      - name: Restore kernel images built earlier
+        if: steps.check.outputs.needed == 'true'
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .tmp/wksus-images
+          key: wksus-images-${{ steps.check.outputs.device_id }}-${{ steps.check.outputs.ota_version }}-${{ hashFiles('wksus/**', 'rooted-ota.sh') }}
+      - name: Free disk space for the kernel build
+        if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Install kernel build dependencies
+        if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
+        # The second line is for booting the kernel in QEMU (wksus/smoke-test.sh)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev libelf-dev rsync lz4 openssl python3 openssh-client unzip \
+            qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+      - name: Build kernel with Wild KSU and SUSFS
+        if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          OTA_VERSION: ${{ steps.check.outputs.ota_version }}
+        run: |
+          bash -c '. rooted-ota.sh && findLatestVersion && createWksusImages'
+          # Only the images are needed from here on
+          rm -rf .tmp/wksus-build
+      - name: Hand over kernel images to the release job
+        if: steps.check.outputs.needed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wksus-images-${{ steps.check.outputs.device_id }}
+          path: .tmp/wksus-images/
+          if-no-files-found: error
+          retention-days: 7
+
+  wksus-release:
+    needs: wksus-kernel
+    if: needs.wksus-kernel.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout this repository (rooted-ota.sh)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Checkout OTA repository for updating OTA server on GitHub Pages
+        uses: actions/checkout@v4
+        with:
+          path: ota # Corresponds to PAGES_REPO_FOLDER
+          fetch-depth: 0 # Allow for switching to github-pages branch
+      - name: Set inputs
+        run: |
+          echo "DEVICE_ID=${{ needs.wksus-kernel.outputs.device-id }}" >> $GITHUB_ENV
+          # Exactly the version the kernel was built for
+          echo "OTA_VERSION=${{ needs.wksus-kernel.outputs.ota-version }}" >> $GITHUB_ENV
+          echo "FORCE_OTA_SERVER_UPLOAD=$(echo '${{ github.event.inputs.force-ota-server-upload || '' }}' | xargs)" >> $GITHUB_ENV
+          echo "FORCE_BUILD=$(echo '${{ github.event.inputs.force-build || '' }}' | xargs)" >> $GITHUB_ENV
+          echo "UPLOAD_TEST_OTA=$(echo '${{ github.event.inputs.upload-test-ota || '' }}' | xargs)" >> $GITHUB_ENV
+          echo "SKIP_RELEASE=$(echo '${{ github.event.inputs.skip-release || '' }}' | xargs)" >> $GITHUB_ENV
+          # Only the wksus flavor in this job, the others are handled by build-device
+          echo "WKSUS=true" >> $GITHUB_ENV
+          echo "SKIP_ROOTLESS=true" >> $GITHUB_ENV
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "Running on PR: Build without release"
+            echo "FORCE_BUILD=true" >> $GITHUB_ENV
+            echo "SKIP_RELEASE=true" >> $GITHUB_ENV
+          fi
+
+          IFS=' ' read -r -a env_vars <<< '${{ github.event.inputs.additional-env || '' }}'
+          for key_value_pair in "${env_vars[@]}"; do
+            echo "$key_value_pair" >> $GITHUB_ENV
+          done
+      - run: sudo apt-get install -y jq curl git
+      - name: Get kernel images from the kernel job
+        uses: actions/download-artifact@v4
+        with:
+          name: wksus-images-${{ needs.wksus-kernel.outputs.device-id }}
+          path: .tmp/wksus-images/
       - name: release
         env:
           PASSPHRASE_AVB: ${{ secrets.PASSPHRASE_AVB }}

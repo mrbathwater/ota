@@ -13,6 +13,7 @@ on:
       - main
     paths:
       - rooted-ota.sh
+      - wksus/**
       - .github/workflows/**
 
   # Allows you to run this workflow manually from the Actions tab
@@ -41,6 +42,7 @@ jobs:
             rootless: 'true' # Also build + publish a rootless OTA (signed with the same keys), tokay only
           - device-id: bluejay # Pixel 6a
             magisk-preinit-device: sda8
+            wksus: 'true' # Also build + publish an OTA with Wild KSU and SUSFS in the kernel, bluejay only
           - device-id: panther # Pixel 7
             magisk-preinit-device: sda8 
     uses: ./.github/workflows/release-single.yaml
@@ -49,3 +51,4 @@ jobs:
       device-id: ${{ matrix.device-id }}
       magisk-preinit-device: ${{ matrix.magisk-preinit-device }}
       rootless: ${{ matrix.rootless || 'false' }}
+      wksus: ${{ matrix.wksus || 'false' }}
