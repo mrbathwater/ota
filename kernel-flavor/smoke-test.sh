@@ -29,9 +29,9 @@ append+=" expected_ksu=$(info ksu_version) expected_susfs=$(info susfs_version)"
 # -cpu max without the (slow to emulate) default pointer authentication algorithm
 timeout 600 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,pauth-impdef=on -smp 2 -m 2048 \
   -nographic -no-reboot -nic none -kernel "$OUT_DIR/dist/Image" -initrd "$WORK_DIR/initramfs.cpio.gz" \
-  -append "$append" < /dev/null | tee "$WORK_DIR/console.log" | grep --line-buffered -a 'WKSUS-SMOKE' || true
+  -append "$append" < /dev/null | tee "$WORK_DIR/console.log" | grep --line-buffered -a 'KERNEL-SMOKE' || true
 
-if grep -a -q '^WKSUS-SMOKE: PASS' "$WORK_DIR/console.log"; then
+if grep -a -q '^KERNEL-SMOKE: PASS' "$WORK_DIR/console.log"; then
   echo "Smoke test passed"
 else
   echo "Smoke test FAILED. Last lines of the console:" >&2

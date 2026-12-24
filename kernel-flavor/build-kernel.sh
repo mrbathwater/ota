@@ -3,7 +3,7 @@
 # Builds the GrapheneOS kernel of a Pixel with a KernelSU variant and SUSFS built in.
 #
 # The result (kernel image and every kernel module, all built and signed together) is written to
-# ${WKSUS_OUT_DIR}. repack-images.py turns it into partition images for "avbroot ota patch --replace".
+# ${KERNEL_FLAVOR_OUT_DIR}. repack-images.py turns it into partition images for "avbroot ota patch --replace".
 # This script never touches AVB or OTA signing keys, so it can run in a job without secrets.
 #
 # Requires git, python3 and what the Pixel kernel build needs on the host (libssl-dev for sign-file).
@@ -15,10 +15,10 @@ DEVICE_ID=${DEVICE_ID:-}
 # GrapheneOS release the kernel is built for, e.g. 2026121600 or 2026121601 (see kernelTag below)
 OTA_VERSION=${OTA_VERSION:-}
 
-WKSUS_WORK_DIR=${WKSUS_WORK_DIR:-"$PWD/.tmp/wksus"}
-WKSUS_OUT_DIR=${WKSUS_OUT_DIR:-"$WKSUS_WORK_DIR/out"}
+KERNEL_FLAVOR_WORK_DIR=${KERNEL_FLAVOR_WORK_DIR:-"$PWD/.tmp/kernel-build"}
+KERNEL_FLAVOR_OUT_DIR=${KERNEL_FLAVOR_OUT_DIR:-"$KERNEL_FLAVOR_WORK_DIR/out"}
 # Extra arguments for bazel, e.g. "--jobs=2 --local_cpu_resources=2" on small machines
-WKSUS_BAZEL_ARGS=${WKSUS_BAZEL_ARGS:-}
+KERNEL_FLAVOR_BAZEL_ARGS=${KERNEL_FLAVOR_BAZEL_ARGS:-}
 
 # KernelSU variant and SUSFS. They are pinned (and explained) per flavor in rooted-ota.sh, which calls this script.
 KSU_NAME=${KSU_NAME:-}
@@ -48,13 +48,19 @@ function deviceConfig() {
   case "$DEVICE_ID" in
     bluejay) # Pixel 6a (gs101), android14-6.1 GKI
       KERNEL_REPO=https://gitlab.com/grapheneos/kernel_pixel_6.1.git
+      KERNEL_BUILD_TARGET=bluejay
+      SUSFS_PATCH=50_add_susfs_in_gki-android14-6.1.patch
+      ;;
+    tokay) # Pixel 9 (zumapro), android14-6.1 GKI. One build for the whole "caimito" family (tokay, caiman, komodo)
+      KERNEL_REPO=https://gitlab.com/grapheneos/kernel_pixel_6.1.git
+      KERNEL_BUILD_TARGET=caimito
       SUSFS_PATCH=50_add_susfs_in_gki-android14-6.1.patch
       ;;
     *)
       fail "Device '$DEVICE_ID' is not supported by the self-built kernel flavors (yet)"
       ;;
   esac
-  KERNEL_DIST="$WKSUS_WORK_DIR/kernel/out/$DEVICE_ID/dist"
+  KERNEL_DIST="$KERNEL_FLAVOR_WORK_DIR/kernel/out/$KERNEL_BUILD_TARGET/dist"
 }
 
 # GrapheneOS tags its kernel sources with the OS release. Security preview releases (suffix 01) are built from
@@ -83,7 +89,7 @@ function fetchCommit() {
 
 function fetchSources() {
   KERNEL_TAG=$(kernelTag)
-  KERNEL_ROOT="$WKSUS_WORK_DIR/kernel"
+  KERNEL_ROOT="$KERNEL_FLAVOR_WORK_DIR/kernel"
   KERNEL_SRC="$KERNEL_ROOT/common/ack"
 
   if [[ ! -d "$KERNEL_ROOT" ]]; then
@@ -100,7 +106,7 @@ function fetchSources() {
   git -C "$KERNEL_SRC" reset -q --hard
   git -C "$KERNEL_SRC" clean -q -fdx
 
-  local ksu="$WKSUS_WORK_DIR/ksu" susfs="$WKSUS_WORK_DIR/susfs4ksu" commit
+  local ksu="$KERNEL_FLAVOR_WORK_DIR/ksu" susfs="$KERNEL_FLAVOR_WORK_DIR/susfs4ksu" commit
   # The work dir is shared by all flavors, sources of another flavor are replaced
   if [[ -d "$ksu" && "$(git -C "$ksu" config --get remote.origin.url)" != "$KSU_REPO" ]]; then rm -rf "$ksu"; fi
   if [[ -d "$susfs" && "$(git -C "$susfs" rev-parse HEAD)" != "$SUSFS_COMMIT" ]]; then rm -rf "$susfs"; fi
@@ -127,7 +133,7 @@ function fetchSources() {
 }
 
 function integrateKsu() {
-  local ksu="$WKSUS_WORK_DIR/ksu" count driver="$KERNEL_SRC/drivers/kernelsu"
+  local ksu="$KERNEL_FLAVOR_WORK_DIR/ksu" count driver="$KERNEL_SRC/drivers/kernelsu"
 
   # A real directory instead of the symlink KernelSU's setup.sh creates: the Bazel sandbox only sees files
   # that live inside the kernel tree.
@@ -160,7 +166,7 @@ PY
 }
 
 function integrateSusfs() {
-  local patches="$WKSUS_WORK_DIR/susfs4ksu/kernel_patches" adapted="$WKSUS_WORK_DIR/susfs-adapted.patch"
+  local patches="$KERNEL_FLAVOR_WORK_DIR/susfs4ksu/kernel_patches" adapted="$KERNEL_FLAVOR_WORK_DIR/susfs-adapted.patch"
 
   cp "$patches"/fs/* "$KERNEL_SRC/fs/"
   cp "$patches"/include/linux/* "$KERNEL_SRC/include/linux/"
@@ -193,7 +199,7 @@ function buildKernel() {
     # Without it the kernel would get neither its source commit nor its source date.
     export KLEAF_REPO_MANIFEST=aosp_manifest.xml
     # shellcheck disable=SC2086
-    "./build_${DEVICE_ID}.sh" $WKSUS_BAZEL_ARGS
+    "./build_${KERNEL_BUILD_TARGET}.sh" $KERNEL_FLAVOR_BAZEL_ARGS
     # The build script signs the modules with whatever "find out/ -name signing_key.pem" returns. Outputs of a
     # build in another location (work dir moved) make that two keys and the signing silently does nothing.
     [[ "$(find out/ -type f -name signing_key.pem | wc -l)" == 1 ]] ||
@@ -204,7 +210,7 @@ function buildKernel() {
 
 # Check what was really compiled into the image instead of trusting the configuration
 function verifyKernel() {
-  local config="$WKSUS_WORK_DIR/kernel.config" option
+  local config="$KERNEL_FLAVOR_WORK_DIR/kernel.config" option
   "$KERNEL_SRC/scripts/extract-ikconfig" "$KERNEL_DIST/Image" > "$config"
   # The first two are the point of the exercise. The others are what GrapheneOS ships and what keeps the
   # original modules' expectations (signature enforcement, CFI, struct layout randomization) intact.
@@ -220,16 +226,16 @@ function verifyKernel() {
 }
 
 function collectOutput() {
-  rm -rf "$WKSUS_OUT_DIR"
-  mkdir -p "$WKSUS_OUT_DIR/dist"
+  rm -rf "$KERNEL_FLAVOR_OUT_DIR"
+  mkdir -p "$KERNEL_FLAVOR_OUT_DIR/dist"
   # Everything repack-images.py needs. Never the module signing key: it only exists in Bazel's output
   # directory and is thrown away with it, so nobody can sign further modules for this kernel.
-  cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" "$KERNEL_DIST"/*.ko "$WKSUS_OUT_DIR/dist/"
-  cp "$WKSUS_WORK_DIR/kernel.config" "$WKSUS_OUT_DIR/kernel.config"
-  if find "$WKSUS_OUT_DIR" \( -name '*.pem' -o -name '*.key' -o -name '*.pk8' \) | grep -q .; then
+  cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" "$KERNEL_DIST"/*.ko "$KERNEL_FLAVOR_OUT_DIR/dist/"
+  cp "$KERNEL_FLAVOR_WORK_DIR/kernel.config" "$KERNEL_FLAVOR_OUT_DIR/kernel.config"
+  if find "$KERNEL_FLAVOR_OUT_DIR" \( -name '*.pem' -o -name '*.key' -o -name '*.pk8' \) | grep -q .; then
     fail "Refusing to publish private key material"
   fi
-  cat > "$WKSUS_OUT_DIR/kernel-info.json" <<JSON
+  cat > "$KERNEL_FLAVOR_OUT_DIR/kernel-info.json" <<JSON
 {
   "device": "$DEVICE_ID",
   "ota_version": "$OTA_VERSION",
@@ -247,8 +253,8 @@ function collectOutput() {
   "susfs_version": "$SUSFS_VERSION"
 }
 JSON
-  cat "$WKSUS_OUT_DIR/kernel-info.json"
-  print "Kernel output written to $WKSUS_OUT_DIR"
+  cat "$KERNEL_FLAVOR_OUT_DIR/kernel-info.json"
+  print "Kernel output written to $KERNEL_FLAVOR_OUT_DIR"
 }
 
 function prepareSources() {
@@ -256,7 +262,7 @@ function prepareSources() {
   for var in DEVICE_ID OTA_VERSION KSU_NAME KSU_REPO KSU_TAG KSU_COMMIT SUSFS_REPO SUSFS_COMMIT; do
     [[ -n "${!var}" ]] || fail "Missing mandatory param $var. This script is meant to be called by rooted-ota.sh."
   done
-  mkdir -p "$WKSUS_WORK_DIR"
+  mkdir -p "$KERNEL_FLAVOR_WORK_DIR"
   deviceConfig
   fetchSources
   integrateKsu

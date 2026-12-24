@@ -5,9 +5,14 @@ A kernel only loads modules that were built for exactly this kernel and signed w
 during its build. So the kernel image and every single module have to be replaced together, in every partition
 that carries them:
 
-  boot         the kernel itself (the ramdisk and the boot header stay untouched)
-  vendor_boot  modules for first stage init, in a ramdisk fragment
-  vendor_dlkm  all other modules, in an ext4 file system
+  boot                the kernel itself (the ramdisk and the boot header stay untouched)
+  vendor_boot or      modules for first stage init, in a ramdisk (fragment). Which of the two depends on the
+  vendor_kernel_boot  device: Pixel 6 has them in vendor_boot, Pixel 9 in vendor_kernel_boot.
+  vendor_dlkm         the device's other modules, in an ext4 file system
+  system_dlkm         the generic (GKI) modules on newer devices, in an ext4 file system
+
+Every image found in the directory of original images is handled according to its name. Which partitions of a
+device carry kernel bits is defined in rooted-ota.sh (kernelPartitions).
 
 Everything else in these images (files, permissions, SELinux labels, device trees, command line, AVB properties)
 is kept exactly as GrapheneOS built it. The resulting images carry an unsigned AVB footer, they are meant for
@@ -161,7 +166,7 @@ def repack_boot(original: Path, output: Path, work: Path, dist: Path) -> dict:
             'kernel_size_before': len(old), 'kernel_size_after': len(new)}
 
 
-def repack_vendor_boot(original: Path, output: Path, work: Path, new_modules: dict[str, bytes]) -> dict:
+def repack_ramdisks(original: Path, output: Path, work: Path, new_modules: dict[str, bytes], placed: set) -> dict:
     unpack_avb(original, work)
     run('avbroot', 'boot', 'unpack', '--quiet', '--input', work / 'raw.img', cwd=work)
     report = {}
@@ -177,15 +182,16 @@ def repack_vendor_boot(original: Path, output: Path, work: Path, new_modules: di
         check.mkdir()
         run('avbroot', 'cpio', 'unpack', '--quiet', '--input', ramdisk, cwd=check)
         verify_tree(check / 'cpio_tree', new_modules, replaced)
+        placed.update(replaced)
         report[ramdisk.name] = len(replaced)
     if not report:
-        raise ValueError('No modules found in vendor_boot')
+        raise ValueError(f'No modules found in {original.name}')
     run('avbroot', 'boot', 'pack', '--quiet', '--output', work / 'raw.img', cwd=work)
     pack_avb(output, work)
     return {'modules_replaced': report}
 
 
-def repack_ext(original: Path, output: Path, work: Path, new_modules: dict[str, bytes]) -> dict:
+def repack_ext(original: Path, output: Path, work: Path, new_modules: dict[str, bytes], placed: set) -> dict:
     unpack_avb(original, work)
     if (work / 'raw.img').read_bytes()[0x438:0x43a] != b'\x53\xef':
         raise ValueError(f'{original.name} is not an ext4 file system')
@@ -202,6 +208,7 @@ def repack_ext(original: Path, output: Path, work: Path, new_modules: dict[str, 
     unpack_avb(output, check)
     run('afsr', 'unpack', '--input', check / 'raw.img', cwd=check)
     verify_tree(check / 'fs_tree', new_modules, replaced)
+    placed.update(replaced)
     if (check / 'fs_metadata.toml').read_text() != (work / 'fs_metadata.toml').read_text():
         raise ValueError(f'{original.name}: file system metadata changed while repacking')
     return {'modules_replaced': len(replaced), 'size_before': original.stat().st_size,
@@ -211,7 +218,7 @@ def repack_ext(original: Path, output: Path, work: Path, new_modules: dict[str, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--original', type=Path, required=True,
-                        help='Directory with boot.img, vendor_boot.img and vendor_dlkm.img of the OTA')
+                        help='Directory with the images of the OTA that carry the kernel or modules')
     parser.add_argument('--dist', type=Path, required=True, help='Directory with Image, Image.lz4 and *.ko')
     parser.add_argument('--work', type=Path, required=True, help='Scratch directory, must not exist')
     parser.add_argument('--output', type=Path, required=True, help='Directory for the repacked images')
@@ -223,11 +230,23 @@ def main():
 
     new_modules, release = load_new_modules(dist, work)
     report = {'kernel_release': release, 'modules_built_and_verified': len(new_modules)}
-    report['boot'] = repack_boot(original / 'boot.img', output / 'boot.img', work / 'boot', dist)
-    report['vendor_boot'] = repack_vendor_boot(original / 'vendor_boot.img', output / 'vendor_boot.img',
-                                               work / 'vendor_boot', new_modules)
-    report['vendor_dlkm'] = repack_ext(original / 'vendor_dlkm.img', output / 'vendor_dlkm.img',
-                                       work / 'vendor_dlkm', new_modules)
+    images = sorted(original.glob('*.img'))
+    if 'boot' not in [image.stem for image in images] or len(images) < 3:
+        raise ValueError(f'Expected boot.img and the images with modules in {original}')
+    placed = set()
+    for image in images:
+        name = image.stem
+        if name == 'boot':
+            report[name] = repack_boot(image, output / image.name, work / name, dist)
+        elif name in ('vendor_boot', 'vendor_kernel_boot'):
+            report[name] = repack_ramdisks(image, output / image.name, work / name, new_modules, placed)
+        elif name.endswith('_dlkm'):
+            report[name] = repack_ext(image, output / image.name, work / name, new_modules, placed)
+        else:
+            raise ValueError(f'Do not know how to put a kernel or modules into {image.name}')
+    # A module of the build that is in none of the images is normal (the build is for a family of devices),
+    # more than a few would mean that a partition with modules is missing in the list
+    report['modules_not_on_device'] = sorted(name for name in new_modules if name not in placed)
 
     if report['boot']['kernel_release_before'] != release:
         # Not an error: the kernel of a security preview release can be built from sources that are not public yet

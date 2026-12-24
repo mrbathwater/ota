@@ -29,11 +29,8 @@ MAGISK_PREINIT_DEVICE=${MAGISK_PREINIT_DEVICE:-}
 # Skip creation of rootless OTA by setting to "true"
 SKIP_ROOTLESS=${SKIP_ROOTLESS:-'true'}
 # Create an OTA with a self-built kernel containing a KernelSU variant and SUSFS, by setting to the name of the
-# flavor: "ksun" (KernelSU-Next) or "wksus" (Wild KSU). One per run. See wksus/README.md
+# flavor: "ksun" (KernelSU-Next). One per run. See kernel-flavor/README.md
 KERNEL_FLAVOR=${KERNEL_FLAVOR:-}
-# Older name for KERNEL_FLAVOR=wksus
-WKSUS=${WKSUS:-'false'}
-if [[ -z "$KERNEL_FLAVOR" && "$WKSUS" == 'true' ]]; then KERNEL_FLAVOR='wksus'; fi
 # https://grapheneos.org/releases#stable-channel
 OTA_VERSION=${OTA_VERSION:-'latest'}
 
@@ -61,18 +58,6 @@ case "$KERNEL_FLAVOR" in
     export KSU_TAG=${KSU_TAG:-v3.4.2}
     export SUSFS_REPO=${SUSFS_REPO:-https://gitlab.com/pershoot/susfs4ksu.git}
     export SUSFS_COMMIT=${SUSFS_COMMIT:-11a98915f8273cc5f4e2e680b791db7886432551}
-    ;;
-  wksus)
-    # Wild KSU release. Find the latest here: https://github.com/WildKernels/Wild_KSU/releases
-    # SUSFS_COMMIT MUST be the susfs4ksu commit that Wild KSU was last synced to, NOT the head of the branch.
-    # For v3.1.2 that is SUSFS v2.0.0. Find it with: git log --oneline --grep='SUSFS (' "$KSU_TAG" | head -n1
-    export KSU_NAME=${KSU_NAME:-Wild KSU}
-    export KSU_REPO=${KSU_REPO:-https://github.com/WildKernels/Wild_KSU.git}
-    export KSU_COMMIT=${KSU_COMMIT:-95d59f6154b1d348adccf30c9bc0730593070bb4}
-    export KSU_VERSION_BASE=${KSU_VERSION_BASE:-$KSU_COMMIT}
-    export KSU_TAG=${KSU_TAG:-v3.1.2}
-    export SUSFS_REPO=${SUSFS_REPO:-https://gitlab.com/simonpunk/susfs4ksu.git}
-    export SUSFS_COMMIT=${SUSFS_COMMIT:-10cf342182b00a3fd5690ca69ab0ccc9f8b664c2}
     ;;
   '') ;;
   *)
@@ -257,6 +242,11 @@ function checkBuildNecessary() {
   else
     print "Release ${OTA_VERSION} does not exist."
   fi
+
+  if [ "${#POTENTIAL_ASSETS[@]}" -eq 0 ]; then
+    printGreen "No flavor is enabled for $DEVICE_ID in this run. Exiting"
+    exit 0
+  fi
 }
 
 function checkMandatoryVariable() {
@@ -437,6 +427,20 @@ function kernelImagesDir() {
   echo ".tmp/kernel-images/${KERNEL_FLAVOR}-${DEVICE_ID}-${OTA_VERSION}-${KSU_COMMIT:0:7}"
 }
 
+# Partitions of DEVICE_ID that carry the kernel or kernel modules. All of them are replaced together, a kernel only
+# loads the modules of its own build. Find them for a new device with: avbroot ota extract --all, then look for
+# the kernel (boot) and for *.ko files in the ramdisks of the boot images and in the *_dlkm images.
+function kernelPartitions() {
+  case "$DEVICE_ID" in
+    bluejay) echo "boot vendor_boot vendor_dlkm" ;;
+    tokay) echo "boot vendor_kernel_boot vendor_dlkm system_dlkm" ;;
+    *)
+      printRed "Device '$DEVICE_ID' is not supported by the self-built kernel flavors (yet)"
+      exit 1
+      ;;
+  esac
+}
+
 # Builds GrapheneOS' kernel for DEVICE_ID with the KernelSU variant of KERNEL_FLAVOR and SUSFS and puts it (and all its modules) into the
 # partition images of the OTA. Needs no signing keys, so that CI can run it in a job without secrets.
 # Requires findLatestVersion to be run first.
@@ -456,18 +460,19 @@ function createKernelImages() {
 
   rm -rf "$workDir/original" "$workDir/repack"
   mkdir -p "$workDir"
-  .tmp/avbroot ota extract --input ".tmp/$OTA_TARGET.zip" --directory "$workDir/original" \
-    --partition boot --partition vendor_boot --partition vendor_dlkm
+  local partition extractArgs=()
+  for partition in $(kernelPartitions); do extractArgs+=("--partition" "$partition"); done
+  .tmp/avbroot ota extract --input ".tmp/$OTA_TARGET.zip" --directory "$workDir/original" "${extractArgs[@]}"
 
-  DEVICE_ID="$DEVICE_ID" OTA_VERSION="$OTA_VERSION" WKSUS_WORK_DIR="$workDir" WKSUS_OUT_DIR="$workDir/out" \
-    wksus/build-kernel.sh
+  DEVICE_ID="$DEVICE_ID" OTA_VERSION="$OTA_VERSION" KERNEL_FLAVOR_WORK_DIR="$workDir" KERNEL_FLAVOR_OUT_DIR="$workDir/out" \
+    kernel-flavor/build-kernel.sh
 
   # Boot the kernel in QEMU and talk to KernelSU and SUSFS, before it is offered to a device with locked bootloader
-  if [[ "${WKSUS_SKIP_SMOKE_TEST:-}" != 'true' ]]; then
-    wksus/smoke-test.sh "$workDir/out"
+  if [[ "${KERNEL_FLAVOR_SKIP_SMOKE_TEST:-}" != 'true' ]]; then
+    kernel-flavor/smoke-test.sh "$workDir/out"
   fi
 
-  PATH="$PWD/.tmp:$PATH" python3 wksus/repack-images.py --original "$workDir/original" --dist "$workDir/out/dist" \
+  PATH="$PWD/.tmp:$PATH" python3 kernel-flavor/repack-images.py --original "$workDir/original" --dist "$workDir/out/dist" \
     --work "$workDir/repack" --output "$imagesDir"
   cp "$workDir/out/kernel.config" "$imagesDir/"
   # Written last: its existence marks the images as complete
@@ -494,7 +499,7 @@ function replaceKernelInOta() {
   args+=("--cert-ota" "$CERT_OTA")
   # Root lives in the kernel, there is nothing avbroot has to patch into the boot image
   args+=("--rootless")
-  for partition in boot vendor_boot vendor_dlkm; do
+  for partition in $(kernelPartitions); do
     args+=("--replace" "$partition" "$imagesDir/$partition.img")
   done
 
