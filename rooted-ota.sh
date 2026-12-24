@@ -433,7 +433,7 @@ function kernelImagesDir() {
 function kernelPartitions() {
   case "$DEVICE_ID" in
     bluejay) echo "boot vendor_boot vendor_dlkm" ;;
-    tokay) echo "boot vendor_kernel_boot vendor_dlkm system_dlkm" ;;
+    tokay | panther | tangorpro) echo "boot vendor_kernel_boot vendor_dlkm system_dlkm" ;;
     *)
       printRed "Device '$DEVICE_ID' is not supported by the self-built kernel flavors (yet)"
       exit 1

@@ -12,7 +12,8 @@ is built into the kernel.
 
 Custota OTA URL: `https://mrbathwater.github.io/ota/ksun`
 
-Supported devices: bluejay (Pixel 6a, runs on a device), tokay (Pixel 9). The flavor is enabled per device in
+Supported devices: bluejay (Pixel 6a) and tokay (Pixel 9), both running on a device, panther (Pixel 7) and
+tangorpro (Pixel Tablet). The flavor is enabled per device in
 [`release-multiple.yaml`](../.github/workflows/release-multiple.yaml) (`kernel-flavors: '["ksun"]'`).
 
 The scripts are not tied to this one flavor: `KERNEL_FLAVOR` selects a set of pinned sources in
