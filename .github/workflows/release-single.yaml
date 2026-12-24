@@ -6,7 +6,7 @@ on:
     paths:
       - .github/workflows/release-single.yaml
       - rooted-ota.sh
-      - wksus/**
+      - kernel-flavor/**
 
   workflow_call:
     inputs:
@@ -22,7 +22,7 @@ on:
       kernel-flavors:
         description: >-
           Also build and publish OTAs with a self-built kernel containing KernelSU and SUSFS.
-          JSON list of flavors, e.g. '["ksun"]'. See wksus/README.md
+          JSON list of flavors, e.g. '["ksun"]'. See kernel-flavor/README.md
         type: string
         default: '[]'
 
@@ -40,7 +40,7 @@ on:
         required: false
         type: boolean
       kernel-flavors:
-        description: Also build OTAs with a self-built kernel (KernelSU + SUSFS). JSON list, e.g. ["ksun"] or ["ksun","wksus"]
+        description: Also build OTAs with a self-built kernel (KernelSU + SUSFS). JSON list, e.g. ["ksun"] 
         required: false
         default: '[]'
       upload-test-ota:
@@ -134,7 +134,7 @@ jobs:
             DEBUG=1 bash -c '. rooted-ota.sh && createAndReleaseRootedOta'
           fi
 
-  # The flavors with KernelSU and SUSFS (see wksus/README.md) need their own kernel, which takes a while to build.
+  # The flavors with KernelSU and SUSFS (see kernel-flavor/README.md) need their own kernel, which takes a while to build.
   # They get their own jobs, so that the other flavors of a new release are not held back by it and still get
   # published when the kernel fails to build.
   #
@@ -197,7 +197,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .tmp/kernel-images
-          key: kernel-images-${{ matrix.flavor }}-${{ steps.check.outputs.device_id }}-${{ steps.check.outputs.ota_version }}-${{ hashFiles('wksus/**', 'rooted-ota.sh') }}
+          key: kernel-images-${{ matrix.flavor }}-${{ steps.check.outputs.device_id }}-${{ steps.check.outputs.ota_version }}-${{ hashFiles('kernel-flavor/**', 'rooted-ota.sh') }}
       - name: Free disk space for the kernel build
         if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -205,7 +205,7 @@ jobs:
           df -h .
       - name: Install kernel build dependencies
         if: steps.check.outputs.needed == 'true' && steps.cache.outputs.cache-hit != 'true'
-        # The second line is for booting the kernel in QEMU (wksus/smoke-test.sh)
+        # The second line is for booting the kernel in QEMU (kernel-flavor/smoke-test.sh)
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libssl-dev libelf-dev rsync lz4 openssl python3 openssh-client unzip \

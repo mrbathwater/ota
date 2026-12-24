@@ -46,7 +46,7 @@ static int failures = 0;
 static void check(int ok, const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    printf("WKSUS-SMOKE: %s: ", ok ? "ok" : "FAILED");
+    printf("KERNEL-SMOKE: %s: ", ok ? "ok" : "FAILED");
     vprintf(fmt, args);
     printf("\n");
     va_end(args);
@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
 
     struct utsname uts;
     uname(&uts);
-    printf("WKSUS-SMOKE: booted %s %s\n", uts.release, uts.version);
+    printf("KERNEL-SMOKE: booted %s %s\n", uts.release, uts.version);
     const char *expected_release = getenv("expected_release");
     if (expected_release)
         check(!strcmp(uts.release, expected_release), "kernel release is %s", expected_release);
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
     struct ksu_get_info_cmd info = {0};
     int ret = ioctl(fd, KSU_IOCTL_GET_INFO, &info);
     check(ret == 0, "KSU_IOCTL_GET_INFO");
-    printf("WKSUS-SMOKE: KernelSU version %u\n", info.version);
+    printf("KERNEL-SMOKE: KernelSU version %u\n", info.version);
     const char *expected_ksu = getenv("expected_ksu");
     if (expected_ksu)
         check(info.version == (unsigned) atoi(expected_ksu), "KernelSU version is %s", expected_ksu);
@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     syscall(SYS_reboot, KSU_INSTALL_MAGIC1, SUSFS_MAGIC, CMD_SUSFS_SHOW_VERSION, &susfs);
     susfs.susfs_version[sizeof(susfs.susfs_version) - 1] = 0;
     check(susfs.err == 0, "SUSFS answers");
-    printf("WKSUS-SMOKE: SUSFS version %s\n", susfs.susfs_version);
+    printf("KERNEL-SMOKE: SUSFS version %s\n", susfs.susfs_version);
     const char *expected_susfs = getenv("expected_susfs");
     if (expected_susfs)
         check(!strcmp(susfs.susfs_version, expected_susfs), "SUSFS version is %s", expected_susfs);
@@ -162,14 +162,14 @@ int main(int argc, char **argv) {
         for (char *line = strtok(log, "\n"); line; line = strtok(NULL, "\n")) {
             if (strstr(line, "expected_")) continue; // Our own kernel command line
             if (strstr(line, "KernelSU") || strstr(line, "susfs"))
-                printf("WKSUS-SMOKE: kernel log: %s\n", line);
+                printf("KERNEL-SMOKE: kernel log: %s\n", line);
             if (strstr(line, "CFI failure") || strstr(line, "BUG:") || strstr(line, "Oops") ||
                 strstr(line, "Call trace"))
                 check(0, "kernel log: %s", line);
         }
     }
 
-    printf("WKSUS-SMOKE: %s\n", failures ? "FAIL" : "PASS");
+    printf("KERNEL-SMOKE: %s\n", failures ? "FAIL" : "PASS");
     sync();
     reboot(RB_POWER_OFF);
     return 1;

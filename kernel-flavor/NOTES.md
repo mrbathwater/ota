@@ -1,4 +1,4 @@
-# wksus: status, lessons, next steps
+# Self-built kernel flavors: status, lessons, next steps
 
 Written 2026-12-23 as a handover. Read this before changing the flavor.
 
@@ -87,8 +87,28 @@ Fallback if pershoot's branch goes quiet: `tiann/KernelSU` plus `simonpunk/susfs
 Not suitable for GrapheneOS: KernelSU-Next's SUSFS LKM (runtime inline hooking, and cannot load anyway),
 SukiSU-Nova (renamed SukiSU-Ultra, has the KPM loader), anything LKM based.
 
-Once `ksun` has run on the device for a while: remove `"wksus"` from `kernel-flavors` in
-`release-multiple.yaml` and the `wksus` case in `rooted-ota.sh`. The `wksus` folder on gh-pages can stay or go.
+## 2026-12-24: ksun on the device, Wild KSU removed, Pixel 9 added
+
+- `ksun` runs on the Pixel 6a: manager shows `Working, BUILT-IN (GKI2), v3.4.2 (33767-7)`, SUSFS v2.4.0, modules
+  and NeoZygisk carried over from wksus. The released manager (UAPI 5) is refused by the kernel (UAPI 7), a CI
+  build of the manager from KernelSU-Next's `dev` branch is needed (lesson 19 was too optimistic).
+- The `wksus` flavor (Wild KSU) and the magisk OTA for bluejay are removed from the pipeline. Everything above
+  about Wild KSU is history. The folder is called `kernel-flavor` now. Left over on purpose: the `wksus` folder
+  and `magisk/bluejay.json` on the `gh-pages` branch and the old release assets.
+- tokay (Pixel 9) added. NOT yet booted on a device. Differences to bluejay:
+
+21. Same kernel repository and release string, but the build target is the family (`build_caimito.sh`, output
+    in `out/caimito/dist`) and GrapheneOS builds a separate kernel variant for it (`disable_slab_canary`), so
+    nothing is shared with the bluejay build. About 28 minutes on 4 cores, 337 modules.
+22. Other partitions: `boot`, `vendor_kernel_boot` (215 modules in its ramdisk, `vendor_boot` has none),
+    `vendor_dlkm` (66), `system_dlkm` (57 generic modules). `init_boot` has the generic ramdisk and is not
+    touched. `kernelPartitions` in `rooted-ota.sh` has the list per device, `repack-images.py` handles each
+    image by its name.
+23. Adding a device: entry in `deviceConfig` (`build-kernel.sh`) and `kernelPartitions` (`rooted-ota.sh`),
+    `kernel-flavors` in `release-multiple.yaml`. To find the partitions: `avbroot ota extract --all`, unpack
+    the boot images and look for `*.ko` in their ramdisks and in the `*_dlkm` images.
+24. `build-device` for a device without `magisk-preinit-device` and without rootless has nothing to do and
+    exits early.
 
 ## Open points
 
