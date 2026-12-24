@@ -1,7 +1,0 @@
-{
-  "version": 2,
-  "full": {
-    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026121601/bluejay-2026121601-732cf7d-magisk-v31.1.zip",
-    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026121601/bluejay-2026121601-732cf7d-magisk-v31.1.zip.csig"
-  }
-}

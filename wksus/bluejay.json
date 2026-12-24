@@ -1,7 +1,0 @@
-{
-  "version": 2,
-  "full": {
-    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026121601/bluejay-2026121601-936923e-wksus-v3.1.2.zip",
-    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026121601/bluejay-2026121601-936923e-wksus-v3.1.2.zip.csig"
-  }
-}
