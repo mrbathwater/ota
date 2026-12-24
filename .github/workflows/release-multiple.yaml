@@ -37,6 +37,7 @@ jobs:
         include:
           - device-id: tangorpro # Pixel Tablet
             magisk-preinit-device: sda5
+            kernel-flavors: '["ksun"]'
           - device-id: tokay # Pixel 9
             magisk-preinit-device: sda10
             rootless: 'true' # Also build + publish a rootless OTA (signed with the same keys), tokay only
@@ -47,6 +48,7 @@ jobs:
             kernel-flavors: '["ksun"]'
           - device-id: panther # Pixel 7
             magisk-preinit-device: sda8 
+            kernel-flavors: '["ksun"]'
     uses: ./.github/workflows/release-single.yaml
     secrets: inherit 
     with:

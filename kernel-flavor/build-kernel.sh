@@ -56,6 +56,16 @@ function deviceConfig() {
       KERNEL_BUILD_TARGET=caimito
       SUSFS_PATCH=50_add_susfs_in_gki-android14-6.1.patch
       ;;
+    panther) # Pixel 7 (gs201), android14-6.1 GKI. One build for the "pantah" family (panther, cheetah)
+      KERNEL_REPO=https://gitlab.com/grapheneos/kernel_pixel_6.1.git
+      KERNEL_BUILD_TARGET=pantah
+      SUSFS_PATCH=50_add_susfs_in_gki-android14-6.1.patch
+      ;;
+    tangorpro) # Pixel Tablet (gs201), android14-6.1 GKI
+      KERNEL_REPO=https://gitlab.com/grapheneos/kernel_pixel_6.1.git
+      KERNEL_BUILD_TARGET=tangorpro
+      SUSFS_PATCH=50_add_susfs_in_gki-android14-6.1.patch
+      ;;
     *)
       fail "Device '$DEVICE_ID' is not supported by the self-built kernel flavors (yet)"
       ;;

@@ -110,6 +110,14 @@ SukiSU-Nova (renamed SukiSU-Ultra, has the KPM loader), anything LKM based.
 24. `build-device` for a device without `magisk-preinit-device` and without rootless has nothing to do and
     exits early.
 
+## 2026-12-24 (later): tokay runs on the device, panther and tangorpro added
+
+- `ksun` on the Pixel 9 works on the device.
+- panther (Pixel 7) and tangorpro (Pixel Tablet) added, magisk stays for both. NOT yet booted on a device.
+
+25. Both are gs201 and have the same partition layout as tokay (`boot`, `vendor_kernel_boot`, `vendor_dlkm`,
+    `system_dlkm`). panther is built as the family `pantah`, tangorpro as itself. Same release string again.
+
 ## Open points
 
 - Only bluejay is supported, other devices need their own entry in `deviceConfig` (partition layout and

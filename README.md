@@ -10,10 +10,10 @@ so it installs on a device whose bootloader is locked to that key.
 
 | Device | magisk | rootless | ksun |
 |---|---|---|---|
-| tangorpro (Pixel Tablet) | yes | no | no |
+| tangorpro (Pixel Tablet) | yes | no | yes |
 | tokay (Pixel 9) | yes | yes | yes |
 | bluejay (Pixel 6a) | no | no | yes |
-| panther (Pixel 7) | yes | no | no |
+| panther (Pixel 7) | yes | no | yes |
 
 Which builds a device gets is set per device in
 [`release-multiple.yaml`](.github/workflows/release-multiple.yaml) (`magisk-preinit-device`, `rootless: 'true'`,
