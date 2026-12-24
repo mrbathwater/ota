@@ -1,0 +1,7 @@
+{
+  "version": 2,
+  "full": {
+    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026121601/panther-2026121601-e4d2ed2-ksun-v3.4.2-ca03c0f.zip",
+    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026121601/panther-2026121601-e4d2ed2-ksun-v3.4.2-ca03c0f.zip.csig"
+  }
+}
