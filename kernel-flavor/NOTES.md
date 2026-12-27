@@ -118,6 +118,33 @@ SukiSU-Nova (renamed SukiSU-Ultra, has the KPM loader), anything LKM based.
 25. Both are gs201 and have the same partition layout as tokay (`boot`, `vendor_kernel_boot`, `vendor_dlkm`,
     `system_dlkm`). panther is built as the family `pantah`, tangorpro as itself. Same release string again.
 
+## 2026-12-27: what an app sees, defaults in the kernel, matching ksu_susfs
+
+Pixel 9 with ksun, NeoZygisk, Vector, HMA-OSS, checked with Duck Detector as a normal app: mounts, root, SELinux
+policy, kernel, properties clean. Left: ptrace on init (NeoZygisk's monitor, nothing a setting can hide), a
+borderline binder timing heuristic (hooks in system_server), self-signed boot state in the key attestation
+(hardware, stays).
+
+26. Not GrapheneOS's kernel alone gives the OS away, also not looking like Google's: stock tokay CP4A.261205.008.B2
+    runs `6.1.172-android14-11-g685790ab5382-ab16614533`, ours reports `6.1.194-android14-11-g<GrapheneOS commit>`
+    without `-ab<build>`. The build now looks up Google's OTA for the base build (GrapheneOS adevtool build index,
+    checksum verified, dl.google.com) and compiles its uname in as SUSFS default.
+27. The default is applied when SUSFS sees the storage being unlocked, not at boot: SUSFS spoofs uname for every
+    process, and early boot reads the kernel version (module loading). Same moment for hiding sus mounts.
+    This path is not covered by the QEMU smoke test (needs Android's boot events), only the same kernel code
+    driven through `ksu_susfs set_uname`. Check `dmesg | grep "build defaults"` on a device.
+28. sidex15's module binary lacks commands of pershoot's SUSFS (`set_priority_uid_filter`, `add_open_redirect`).
+    `ksu_susfs` is now built from the pinned SUSFS sources (static) and published per OTA. With the runner's
+    latest NDK, which the disk cleanup therefore keeps: binaries from the NDK r23 inside the kernel checkout
+    segfault on this kernel (found by the smoke test, they run fine under qemu-user).
+29. Build properties are the bigger tell (`ro.build.version.incremental` 2026121601 vs. Google's 16937301,
+    `ro.system.build.fingerprint`, `ro.build.user`/`host`). Do NOT bake Google's values into the images: Custota
+    offers an update when the fingerprint of the OTA is not the one of the device, and Google's fingerprint is
+    the same for all GrapheneOS releases on one Google build, so those updates would never be offered.
+    Has to be solved per app at runtime instead.
+30. HMA-OSS: its `custom_rom` preset has no GrapheneOS packages, a template is needed for those. Its
+    `input_method` preset claims Gboard is the keyboard, which only holds up when Gboard is installed.
+
 ## Open points
 
 - Only bluejay is supported, other devices need their own entry in `deviceConfig` (partition layout and
