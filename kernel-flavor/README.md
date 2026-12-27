@@ -104,6 +104,19 @@ what you want.
     `add_open_redirect` (serve another file under a path, e.g. a hosts file, without a mount). Copy it to the
     device and run it as root, `ksu_susfs` without arguments lists the commands. Settings do not survive a
     reboot, put the calls in a boot script of a module.
+* A second WebView is seeded as system app: GrapheneOS' Vanadium WebView under the package name the WebView
+  has in the stock OS, `com.google.android.webview`, at `/product/app/WebViewGoogle`
+  ([`webview/seed-webview.py`](webview/seed-webview.py)). Only the package name in manifest and resource table
+  is changed, code and assets are GrapheneOS'. It is signed with the OTA key. Vanadium stays the default:
+  nothing changes until "Android System WebView" is chosen under Developer options > WebView implementation.
+  * It is the Vanadium of the OS release and is replaced with every OTA. `*.webview-seed.apk` on the release is
+    the same file. A newer one signed with the same key installs as a normal update on top.
+  * What still tells it apart: its signature, and the names of the asset files inside the APK.
+  * `*.webview-swap-module.zip` is a module that shows the system an APK of your own in its place: put it at
+    `/data/adb/webview-swap/WebViewGoogle.apk` and reboot, `last.log` next to it says what happened. Disable the
+    module and reboot to get the seeded one back. The APK has to work as system app on its own, e.g. Google's
+    needs its Trichrome library installed in exactly the same version. Not tested on a device.
+  * `WEBVIEW_SEED=false` builds without all of this.
 * Coming from the `magisk` flavor: both use `/data/adb/modules`. Remove the Magisk modules (or all of Magisk in
   its app) before switching the Custota URL, otherwise KernelSU loads modules that were installed for Magisk.
 * Custota only installs an OTA with a newer OS version. To switch flavors on the same OS version, enable

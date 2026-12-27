@@ -145,6 +145,23 @@ borderline binder timing heuristic (hooks in system_server), self-signed boot st
 30. HMA-OSS: its `custom_rom` preset has no GrapheneOS packages, a template is needed for those. Its
     `input_method` preset claims Gboard is the keyboard, which only holds up when Gboard is installed.
 
+## 2026-12-27: seeded WebView
+
+31. Apps do not ask whether a WebView is installed but which one serves them (one for the whole system), and
+    its APK path is in their own maps. Hiding the package does not help, only another provider does.
+32. The framework accepts as provider: a package from `config_webview_packages` that is a system app, or whose
+    signature is listed there (WebViewUpdateServiceImpl2). GrapheneOS lists only Vanadium, in framework-res
+    itself. A static overlay in /product can replace the list, like Google's stock image does.
+33. Vanadium's "TrichromeWebView" is self-contained (no static library). Its own name is only in the manifest
+    (package, task affinity, three provider authorities) and the resource table. The dex and the names of the
+    assets carry it as suffix `+app.vanadium.webview+`, consistently, so both are left alone.
+34. A package name belongs to whoever signed the installed copy. The genuine Google WebView and the seed
+    cannot both be installed. Google's APK is not put into the (public) OTA. The swap module bind mounts a
+    private copy over the seed before the package manager scans. Untested on a device, also whether the
+    package manager takes the changed signature of a system package without complaint.
+35. The seed costs only ~15 MB in the product image (ext4 shared blocks) but ~190 MB in the OTA: tokay is at
+    2.04 GB, GitHub's limit for a release asset is 2 GiB (2.147 GB).
+
 ## Open points
 
 - Only bluejay is supported, other devices need their own entry in `deviceConfig` (partition layout and
