@@ -20,6 +20,13 @@ info() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.arg
 
 mkdir "$WORK_DIR/root"
 aarch64-linux-gnu-gcc -static -O1 -Wall -o "$WORK_DIR/root/init" "$SCRIPT_DIR/smoke-test/init.c"
+# The tool that configures SUSFS on the device, and what it is asked to make uname report: the identity of the
+# stock kernel if the build knows it, else something made up. One value per line, they contain spaces.
+cp "$OUT_DIR/ksu_susfs" "$WORK_DIR/root/ksu_susfs"
+{
+  r=$(info stock_kernel_release); echo "${r:-9.9.9-smoke-test}"
+  v=$(info stock_kernel_version); echo "${v:-#1 SMP PREEMPT smoke test}"
+} > "$WORK_DIR/root/uname"
 (cd "$WORK_DIR/root" && mkdir dev && find . | cpio --quiet -o -H newc -R 0:0 | gzip > "$WORK_DIR/initramfs.cpio.gz")
 
 # Unknown parameters with a value are passed to init as environment variables

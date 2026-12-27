@@ -109,6 +109,10 @@ OEMUNLOCKONBOOT_VERSION=1.4
 # renovate: datasource=github-releases packageName=chenxiaolong/afsr versioning=semver
 AFSR_VERSION=2.0.0
 
+# Where to find the OTA of the stock OS a release is based on, see findStockKernelIdentity
+STOCK_BUILD_INDEX_REPO=${STOCK_BUILD_INDEX_REPO:-'https://github.com/GrapheneOS/adevtool.git'}
+STOCK_OTA_URL=${STOCK_OTA_URL:-'https://dl.google.com/dl/android/aosp'}
+
 CHENXIAOLONG_PK='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDOe6/tBnO7xZhAWXRj3ApUYgn+XZ0wnQiXM8B7tPgv4'
 GIT_PUSH_RETRIES=10
 
@@ -444,6 +448,54 @@ function kernelPartitions() {
 # Builds GrapheneOS' kernel for DEVICE_ID with the KernelSU variant of KERNEL_FLAVOR and SUSFS and puts it (and all its modules) into the
 # partition images of the OTA. Needs no signing keys, so that CI can run it in a job without secrets.
 # Requires findLatestVersion to be run first.
+# Finds out how the kernel of the stock OS this release is based on identifies itself (uname), so that our kernel
+# can report the same: sets STOCK_BUILD, STOCK_KERNEL_RELEASE and STOCK_KERNEL_VERSION.
+# The stock OTA is looked up in the build index GrapheneOS maintains for its own builds and verified against the
+# checksum in there. If it cannot be found (e.g. a release based on a build Google has not published), the kernel
+# is built without it instead of holding back the release: kernel-info.json then has empty stock_* fields.
+function findStockKernelIdentity() {
+  local workDir="$1" index entry checksum file kernel
+  STOCK_BUILD='' STOCK_KERNEL_RELEASE='' STOCK_KERNEL_VERSION=''
+  if [[ "${KERNEL_FLAVOR_SKIP_STOCK_IDENTITY:-}" == 'true' ]]; then return; fi
+
+  STOCK_BUILD=$(unzip -p ".tmp/$OTA_TARGET.zip" META-INF/com/android/metadata |
+    sed -n 's|^post-build=[^:]*:[^/]*/\([^/]*\)/.*|\1|p')
+  rm -rf "$workDir/stock"
+  mkdir -p "$workDir/stock"
+  if ! git clone --quiet --depth 1 "$STOCK_BUILD_INDEX_REPO" "$workDir/stock/index"; then
+    printRed "Cannot fetch the build index, building without the kernel identity of the stock OS"
+    return
+  fi
+  index="$workDir/stock/index/config/build-index/build-index-main.yml"
+  entry=$(awk -v key="$DEVICE_ID $STOCK_BUILD:" \
+    '$0 == key { found = 1; next } found && /^[^ ]/ { exit } found && $1 == "ota:" { print $2, $3 }' "$index")
+  read -r checksum file <<< "$entry"
+  if [[ ! "$checksum" =~ ^[0-9a-f]{64}$ || ! "$file" =~ ^[A-Za-z0-9._-]+\.zip$ ]]; then
+    printRed "No stock OTA known for $DEVICE_ID $STOCK_BUILD, building without the kernel identity of the stock OS"
+    return
+  fi
+  if ! curl --fail --silent --show-error --location --retry 3 -o "$workDir/stock/ota.zip" "$STOCK_OTA_URL/$file"; then
+    printRed "Cannot download $file, building without the kernel identity of the stock OS"
+    return
+  fi
+  # A wrong checksum is not a reason to carry on without, but one to stop
+  echo "$checksum  $workDir/stock/ota.zip" | sha256sum --check --status ||
+    { printRed "Checksum of $file does not match the build index"; exit 1; }
+
+  .tmp/avbroot ota extract --input "$workDir/stock/ota.zip" --directory "$workDir/stock" --partition boot
+  (cd "$workDir/stock" && "$OLDPWD/.tmp/avbroot" boot unpack --quiet --input boot.img)
+  kernel="$workDir/stock/kernel.img"
+  lz4 -dc "$kernel" > "$kernel.raw" 2> /dev/null || gzip -dc "$kernel" > "$kernel.raw" 2> /dev/null || cp "$kernel" "$kernel.raw"
+  STOCK_KERNEL_RELEASE=$(grep -a -o -m1 'Linux version [^ ]*' "$kernel.raw" | head -n1 | cut -d' ' -f3)
+  STOCK_KERNEL_VERSION=$(grep -a -o -m1 -E '#[0-9]+ SMP PREEMPT [A-Za-z0-9: ]+ UTC [0-9]{4}' "$kernel.raw" | head -n1)
+  rm -rf "$workDir/stock"
+  if [[ -z "$STOCK_KERNEL_RELEASE" || -z "$STOCK_KERNEL_VERSION" ]]; then
+    printRed "Cannot read the kernel identity from $file"
+    exit 1
+  fi
+  printGreen "Stock $DEVICE_ID $STOCK_BUILD runs kernel $STOCK_KERNEL_RELEASE $STOCK_KERNEL_VERSION"
+}
+
 function createKernelImages() {
   local imagesDir workDir
   imagesDir="$(kernelImagesDir)"
@@ -464,7 +516,9 @@ function createKernelImages() {
   for partition in $(kernelPartitions); do extractArgs+=("--partition" "$partition"); done
   .tmp/avbroot ota extract --input ".tmp/$OTA_TARGET.zip" --directory "$workDir/original" "${extractArgs[@]}"
 
+  findStockKernelIdentity "$workDir"
   DEVICE_ID="$DEVICE_ID" OTA_VERSION="$OTA_VERSION" KERNEL_FLAVOR_WORK_DIR="$workDir" KERNEL_FLAVOR_OUT_DIR="$workDir/out" \
+    STOCK_BUILD="$STOCK_BUILD" STOCK_KERNEL_RELEASE="$STOCK_KERNEL_RELEASE" STOCK_KERNEL_VERSION="$STOCK_KERNEL_VERSION" \
     kernel-flavor/build-kernel.sh
 
   # Boot the kernel in QEMU and talk to KernelSU and SUSFS, before it is offered to a device with locked bootloader
@@ -474,7 +528,7 @@ function createKernelImages() {
 
   PATH="$PWD/.tmp:$PATH" python3 kernel-flavor/repack-images.py --original "$workDir/original" --dist "$workDir/out/dist" \
     --work "$workDir/repack" --output "$imagesDir"
-  cp "$workDir/out/kernel.config" "$imagesDir/"
+  cp "$workDir/out/kernel.config" "$workDir/out/ksu_susfs" "$imagesDir/"
   # Written last: its existence marks the images as complete
   cp "$workDir/out/kernel-info.json" "$imagesDir/"
 
@@ -482,6 +536,45 @@ function createKernelImages() {
 }
 
 # Creates an OTA (signed with our keys) that equals the upstream OTA, except for the kernel and its modules
+function webviewSeedDir() {
+  echo ".tmp/webview-seed/${DEVICE_ID}-${OTA_VERSION}"
+}
+
+# Seeds GrapheneOS' Vanadium WebView a second time into the product image, under the package name the WebView
+# has in the stock OS, see kernel-flavor/webview/seed-webview.py. Signed with the OTA key: the image is signed
+# with these keys anyway, and whoever updates this WebView later has to hold the same key.
+# Needs the Android SDK (build tools and a platform) for aapt2, zipalign and apksigner.
+function createWebviewSeed() {
+  local seedDir buildTools androidJar sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  seedDir="$(webviewSeedDir)"
+  buildTools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sort -V | tail -n1)
+  androidJar=$(find "$sdk/platforms" -mindepth 2 -maxdepth 2 -name android.jar 2> /dev/null | sort -V | tail -n1)
+  if [[ ! -x "$buildTools/apksigner" || ! -f "$androidJar" ]]; then
+    printRed "Seeding the WebView needs the build tools and a platform of the Android SDK, set ANDROID_HOME"
+    exit 1
+  fi
+
+  downloadAndVerifyFromChenxiaolong 'afsr' "$AFSR_VERSION"
+  rm -rf "$seedDir" .tmp/webview-seed-work
+  mkdir -p "$seedDir" .tmp/webview-seed-work
+  .tmp/avbroot ota extract --input ".tmp/$OTA_TARGET.zip" --directory .tmp/webview-seed-work --partition product
+
+  # apksigner wants the key unencrypted. It only ever exists in this file, which is removed right after.
+  local key=.tmp/webview-seed-work/key.pk8 passArgs=()
+  if [ -v PASSPHRASE_OTA ]; then passArgs=("-passin" "env:PASSPHRASE_OTA"); fi
+  (umask 077 && openssl pkcs8 -topk8 -nocrypt -outform DER -in "$KEY_OTA" "${passArgs[@]}" -out "$key")
+  local result=0
+  PATH="$PWD/.tmp:$PATH" python3 kernel-flavor/webview/seed-webview.py --product .tmp/webview-seed-work/product.img \
+    --output "$seedDir" --work .tmp/webview-seed-work/seed --key "$key" --cert "$CERT_OTA" \
+    --build-tools "$buildTools" --android-jar "$androidJar" || result=$?
+  rm -rf .tmp/webview-seed-work
+  if [[ $result -ne 0 ]]; then
+    printRed "Seeding the WebView failed"
+    exit 1
+  fi
+  (cd kernel-flavor/webview/module && zip -q -r -X - .) > "$seedDir/webview-swap-module.zip"
+}
+
 function replaceKernelInOta() {
   local outputFile="$1" imagesDir partition
   imagesDir="$(kernelImagesDir)"
@@ -513,6 +606,11 @@ function replaceKernelInOta() {
   fi
 
   .tmp/avbroot ota verify --input ".tmp/$OTA_TARGET.zip"
+  # Only after the OTA is verified: this takes an APK out of it and signs it
+  if [[ "${WEBVIEW_SEED:-true}" == 'true' ]]; then
+    createWebviewSeed
+    args+=("--replace" "product" "$(webviewSeedDir)/product.img")
+  fi
   .tmp/avbroot ota patch "${args[@]}"
   .tmp/avbroot key extract-avb "${extractArgs[@]}"
   printGreen "Replaced kernel in ${outputFile}: $(jq -c . "$imagesDir/kernel-info.json")"
@@ -548,6 +646,13 @@ function releaseOta() {
     if [[ "$flavor" == "$KERNEL_FLAVOR" ]]; then
       # Exact sources of the kernel inside this OTA
       uploadFile "$(kernelImagesDir)/kernel-info.json" "${assetName%.zip}.kernel-info.json" "application/json"
+      # The tool to configure the SUSFS of this kernel on the device, see kernel-flavor/README.md
+      uploadFile "$(kernelImagesDir)/ksu_susfs" "${assetName%.zip}.ksu_susfs" "application/octet-stream"
+      if [[ -f "$(webviewSeedDir)/webview-seed.apk" ]]; then
+        # The seeded WebView as it is inside this OTA, and the module to put another one in its place
+        uploadFile "$(webviewSeedDir)/webview-seed.apk" "${assetName%.zip}.webview-seed.apk" "application/vnd.android.package-archive"
+        uploadFile "$(webviewSeedDir)/webview-swap-module.zip" "${assetName%.zip}.webview-swap-module.zip" "application/zip"
+      fi
     fi
   done
 }

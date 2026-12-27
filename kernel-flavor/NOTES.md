@@ -118,6 +118,52 @@ SukiSU-Nova (renamed SukiSU-Ultra, has the KPM loader), anything LKM based.
 25. Both are gs201 and have the same partition layout as tokay (`boot`, `vendor_kernel_boot`, `vendor_dlkm`,
     `system_dlkm`). panther is built as the family `pantah`, tangorpro as itself. Same release string again.
 
+## 2026-12-27: what an app sees, defaults in the kernel, matching ksu_susfs
+
+Pixel 9 with ksun, NeoZygisk, Vector, HMA-OSS, checked with Duck Detector as a normal app: mounts, root, SELinux
+policy, kernel, properties clean. Left: ptrace on init (NeoZygisk's monitor, nothing a setting can hide), a
+borderline binder timing heuristic (hooks in system_server), self-signed boot state in the key attestation
+(hardware, stays).
+
+26. Not GrapheneOS's kernel alone gives the OS away, also not looking like Google's: stock tokay CP4A.261205.008.B2
+    runs `6.1.172-android14-11-g685790ab5382-ab16614533`, ours reports `6.1.194-android14-11-g<GrapheneOS commit>`
+    without `-ab<build>`. The build now looks up Google's OTA for the base build (GrapheneOS adevtool build index,
+    checksum verified, dl.google.com) and compiles its uname in as SUSFS default.
+27. The default is applied when SUSFS sees the storage being unlocked, not at boot: SUSFS spoofs uname for every
+    process, and early boot reads the kernel version (module loading). Same moment for hiding sus mounts.
+    This path is not covered by the QEMU smoke test (needs Android's boot events), only the same kernel code
+    driven through `ksu_susfs set_uname`. Check `dmesg | grep "build defaults"` on a device.
+28. sidex15's module binary lacks commands of pershoot's SUSFS (`set_priority_uid_filter`, `add_open_redirect`).
+    `ksu_susfs` is now built from the pinned SUSFS sources (static) and published per OTA. With the runner's
+    latest NDK, which the disk cleanup therefore keeps: binaries from the NDK r23 inside the kernel checkout
+    segfault on this kernel (found by the smoke test, they run fine under qemu-user).
+29. Build properties are the bigger tell (`ro.build.version.incremental` 2026121601 vs. Google's 16937301,
+    `ro.system.build.fingerprint`, `ro.build.user`/`host`). Do NOT bake Google's values into the images: Custota
+    offers an update when the fingerprint of the OTA is not the one of the device, and Google's fingerprint is
+    the same for all GrapheneOS releases on one Google build, so those updates would never be offered.
+    Has to be solved per app at runtime instead.
+30. HMA-OSS: its `custom_rom` preset has no GrapheneOS packages, a template is needed for those. Its
+    `input_method` preset claims Gboard is the keyboard, which only holds up when Gboard is installed.
+
+## 2026-12-27: seeded WebView
+
+31. Apps do not ask whether a WebView is installed but which one serves them (one for the whole system), and
+    its APK path is in their own maps. Hiding the package does not help, only another provider does.
+32. The framework accepts as provider: a package from `config_webview_packages` that is a system app, or whose
+    signature is listed there (WebViewUpdateServiceImpl2). GrapheneOS lists only Vanadium, in framework-res
+    itself. A static overlay in /product can replace the list, like Google's stock image does.
+33. Vanadium's "TrichromeWebView" is self-contained (no static library). Its own name is only in the manifest
+    (package, task affinity, three provider authorities) and the resource table. The dex and the names of the
+    assets carry it as suffix `+app.vanadium.webview+`, consistently, so both are left alone.
+34. A package name belongs to whoever signed the installed copy. The genuine Google WebView and the seed
+    cannot both be installed. Google's APK is not put into the (public) OTA. The swap module bind mounts a
+    private copy over the seed before the package manager scans. Untested on a device, also whether the
+    package manager takes the changed signature of a system package without complaint.
+    The 6a ships it as `TrichromeWebViewDualArch` (with a 32 bit library), same package otherwise. Found by
+    CI: test what is device specific on every device, not on three of four.
+35. The seed costs only ~15 MB in the product image (ext4 shared blocks) but ~190 MB in the OTA: tokay is at
+    2.04 GB, GitHub's limit for a release asset is 2 GiB (2.147 GB).
+
 ## Open points
 
 - Only bluejay is supported, other devices need their own entry in `deviceConfig` (partition layout and

@@ -188,6 +188,32 @@ function integrateSusfs() {
   git -C "$KERNEL_SRC" apply --recount "$adapted"
   SUSFS_VERSION=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' "$KERNEL_SRC/include/linux/susfs.h")
   print "Integrated SUSFS $SUSFS_VERSION"
+
+  # Defaults of our own on top, so that they do not depend on a module on the device. See apply-defaults.py.
+  local defaults=()
+  if [[ -n "${STOCK_KERNEL_RELEASE:-}" && -n "${STOCK_KERNEL_VERSION:-}" ]]; then
+    defaults=(--release "$STOCK_KERNEL_RELEASE" --version "$STOCK_KERNEL_VERSION")
+  else
+    print "No kernel identity of the stock OS given, uname will report this kernel as it is"
+  fi
+  python3 "$SCRIPT_DIR/apply-defaults.py" --source "$KERNEL_SRC/fs/susfs.c" "${defaults[@]}"
+}
+
+# The userspace tool that configures SUSFS, from the same sources as the kernel side. Modules from elsewhere
+# ship one built for another SUSFS and lack commands this kernel has.
+# Static, so that the very binary that passed the smoke test is the one that gets published.
+function buildKsuSusfs() {
+  local source="$KERNEL_FLAVOR_WORK_DIR/susfs4ksu/ksu_susfs" build="$KERNEL_FLAVOR_WORK_DIR/ksu_susfs-build"
+  # Not the NDK r23 that comes with the kernel sources: its static binaries crash on this kernel
+  local ndkBuild="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}/ndk-build"
+  [[ -x "$ndkBuild" ]] || fail "Building ksu_susfs needs an Android NDK, set ANDROID_NDK_HOME (looked for $ndkBuild)"
+  rm -rf "$build"
+  "$ndkBuild" -C "$source" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk \
+    NDK_OUT="$build/obj" NDK_LIBS_OUT="$build/libs" APP_LDFLAGS=-static > "$build.log" 2>&1 ||
+    { cat "$build.log" >&2; fail "Building ksu_susfs failed"; }
+  KSU_SUSFS_BIN="$build/libs/arm64-v8a/ksu_susfs"
+  [[ -s "$KSU_SUSFS_BIN" ]] || fail "Building ksu_susfs did not create $KSU_SUSFS_BIN"
+  print "Built ksu_susfs for SUSFS $SUSFS_VERSION"
 }
 
 # The release string of the official kernel ends with the commit of its sources, e.g. 6.1.194-android14-11-g514632557abd.
@@ -232,6 +258,10 @@ function verifyKernel() {
   [[ -n "$KERNEL_RELEASE" ]] || fail "Cannot find the kernel release string in the image"
   [[ "$KERNEL_RELEASE" == *"$EXPECTED_KERNEL_RELEASE_SUFFIX" ]] ||
     fail "Kernel release $KERNEL_RELEASE does not end with $EXPECTED_KERNEL_RELEASE_SUFFIX like the official kernel"
+  if [[ -n "${STOCK_KERNEL_RELEASE:-}" ]]; then
+    grep -a -q -F "$STOCK_KERNEL_RELEASE" "$KERNEL_DIST/Image" && grep -a -q -F "$STOCK_KERNEL_VERSION" "$KERNEL_DIST/Image" ||
+      fail "Built kernel does not contain the kernel identity of the stock OS"
+  fi
   print "Kernel $KERNEL_RELEASE has $KSU_NAME and SUSFS built in"
 }
 
@@ -242,6 +272,7 @@ function collectOutput() {
   # directory and is thrown away with it, so nobody can sign further modules for this kernel.
   cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" "$KERNEL_DIST"/*.ko "$KERNEL_FLAVOR_OUT_DIR/dist/"
   cp "$KERNEL_FLAVOR_WORK_DIR/kernel.config" "$KERNEL_FLAVOR_OUT_DIR/kernel.config"
+  cp "$KSU_SUSFS_BIN" "$KERNEL_FLAVOR_OUT_DIR/ksu_susfs"
   if find "$KERNEL_FLAVOR_OUT_DIR" \( -name '*.pem' -o -name '*.key' -o -name '*.pk8' \) | grep -q .; then
     fail "Refusing to publish private key material"
   fi
@@ -260,7 +291,11 @@ function collectOutput() {
   "ksu_version": $KSU_VERSION,
   "susfs_repo": "$SUSFS_REPO",
   "susfs_commit": "$SUSFS_COMMIT",
-  "susfs_version": "$SUSFS_VERSION"
+  "susfs_version": "$SUSFS_VERSION",
+  "ksu_susfs_sha256": "$(sha256sum "$KSU_SUSFS_BIN" | cut -d' ' -f1)",
+  "stock_build": "${STOCK_BUILD:-}",
+  "stock_kernel_release": "${STOCK_KERNEL_RELEASE:-}",
+  "stock_kernel_version": "${STOCK_KERNEL_VERSION:-}"
 }
 JSON
   cat "$KERNEL_FLAVOR_OUT_DIR/kernel-info.json"
@@ -284,6 +319,7 @@ function main() {
   prepareSources
   buildKernel
   verifyKernel
+  buildKsuSusfs
   collectOutput
 }
 

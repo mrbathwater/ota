@@ -99,6 +99,51 @@ static void exercise_hooks(const char *self) {
     check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "exec of a child as uid %d", getuid());
 }
 
+// Runs the ksu_susfs built from the same sources as the kernel, returns its exit code
+static int ksu_susfs(char *const args[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        execv("/ksu_susfs", args);
+        _exit(127);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    if (WIFSIGNALED(status)) printf("KERNEL-SMOKE: ksu_susfs %s was killed by signal %d\n", args[1], WTERMSIG(status));
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void read_line(FILE *file, char *line, size_t size) {
+    line[0] = 0;
+    if (file && fgets(line, size, file)) line[strcspn(line, "\n")] = 0;
+}
+
+// The userspace tool understands this kernel: uname can be replaced and restored, mounts can be hidden
+static void test_ksu_susfs(const struct utsname *real) {
+    char release[128], version[128];
+    FILE *file = fopen("/uname", "r");
+    read_line(file, release, sizeof(release));
+    read_line(file, version, sizeof(version));
+    if (file) fclose(file);
+    check(release[0] && version[0], "uname to set was passed in");
+
+    check(ksu_susfs((char *[]){"ksu_susfs", "show", "version", NULL}) == 0, "ksu_susfs show version");
+    check(ksu_susfs((char *[]){"ksu_susfs", "set_uname", release, version, NULL}) == 0, "ksu_susfs set_uname");
+    struct utsname uts;
+    uname(&uts);
+    printf("KERNEL-SMOKE: uname now reports %s %s\n", uts.release, uts.version);
+    check(!strcmp(uts.release, release) && !strcmp(uts.version, version), "uname reports what was set");
+    check(ksu_susfs((char *[]){"ksu_susfs", "set_uname", "default", "default", NULL}) == 0,
+          "ksu_susfs set_uname default");
+    uname(&uts);
+    check(!strcmp(uts.release, real->release) && !strcmp(uts.version, real->version), "uname is back to the kernel's own");
+    check(ksu_susfs((char *[]){"ksu_susfs", "hide_sus_mnts_for_non_su_procs", "1", NULL}) == 0,
+          "ksu_susfs hide_sus_mnts_for_non_su_procs");
+    // Only that the kernel takes the command: there is no app whose uid it could resolve in here
+    int ret = ksu_susfs((char *[]){"ksu_susfs", "set_priority_uid_filter", "com.example.app", NULL});
+    printf("KERNEL-SMOKE: ksu_susfs set_priority_uid_filter returned %d\n", ret);
+    check(ret != 127 && ret != -1, "ksu_susfs set_priority_uid_filter ran");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return 0;
 
@@ -140,6 +185,8 @@ int main(int argc, char **argv) {
     const char *expected_susfs = getenv("expected_susfs");
     if (expected_susfs)
         check(!strcmp(susfs.susfs_version, expected_susfs), "SUSFS version is %s", expected_susfs);
+
+    test_ksu_susfs(&uts);
 
     exercise_hooks(argv[0]);
     // And again the way an app would call them: SUSFS treats uids of apps differently from root
