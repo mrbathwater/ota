@@ -159,6 +159,8 @@ borderline binder timing heuristic (hooks in system_server), self-signed boot st
     cannot both be installed. Google's APK is not put into the (public) OTA. The swap module bind mounts a
     private copy over the seed before the package manager scans. Untested on a device, also whether the
     package manager takes the changed signature of a system package without complaint.
+    The 6a ships it as `TrichromeWebViewDualArch` (with a 32 bit library), same package otherwise. Found by
+    CI: test what is device specific on every device, not on three of four.
 35. The seed costs only ~15 MB in the product image (ext4 shared blocks) but ~190 MB in the OTA: tokay is at
     2.04 GB, GitHub's limit for a release asset is 2 GiB (2.147 GB).
 

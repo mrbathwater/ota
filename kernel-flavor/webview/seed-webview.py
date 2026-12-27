@@ -23,7 +23,6 @@ from pathlib import Path
 
 OLD_PACKAGE = 'app.vanadium.webview'
 NEW_PACKAGE = 'com.google.android.webview'
-SOURCE_APK = 'app/TrichromeWebView/TrichromeWebView.apk'
 SEED_DIR = 'app/WebViewGoogle'
 SEED_APK = f'{SEED_DIR}/WebViewGoogle.apk'
 OVERLAY_APK = 'overlay/WebViewSeedOverlay.apk'
@@ -235,14 +234,19 @@ def main():
     image = work / 'image'
     unpack(args.product.resolve(), image)
     tree, metadata = image / 'fs_tree', image / 'fs_metadata.toml'
-    reference = metadata_entry(SOURCE_APK, False).split('[[entries]]')[1]
+    # TrichromeWebView, or TrichromeWebViewDualArch on devices that still run 32 bit apps
+    candidates = sorted(str(p.relative_to(tree)) for p in tree.glob('app/TrichromeWebView*/TrichromeWebView*.apk'))
+    if len(candidates) != 1:
+        raise ValueError(f'Expected exactly one Vanadium WebView in the image, found {candidates}')
+    source_apk = candidates[0]
+    reference = metadata_entry(source_apk, False).split('[[entries]]')[1]
     if reference not in metadata.read_text():
-        raise ValueError(f'{SOURCE_APK} is not in the image the way it is expected')
+        raise ValueError(f'{source_apk} is not in the image the way it is expected')
     if (tree / SEED_DIR).exists() or (tree / OVERLAY_APK).exists() or not (tree / 'overlay').is_dir():
         raise ValueError('The image already has a WebView seed or no overlays')
 
     seed_apk = args.output / 'webview-seed.apk'
-    info = create_seed_apk(tree / SOURCE_APK, seed_apk, work, tools, args.key, args.cert)
+    info = create_seed_apk(tree / source_apk, seed_apk, work, tools, args.key, args.cert)
     (tree / SEED_DIR).mkdir()
     shutil.copyfile(seed_apk, tree / SEED_APK)
     create_overlay(tree / OVERLAY_APK, work, tools, args.key, args.cert)
@@ -258,12 +262,12 @@ def main():
 
     check = work / 'check'
     unpack(output, check)
-    for path in (SOURCE_APK, SEED_APK, OVERLAY_APK):
+    for path in (source_apk, SEED_APK, OVERLAY_APK):
         if (check / 'fs_tree' / path).read_bytes() != (tree / path).read_bytes():
             raise ValueError(f'{path} is not in the repacked image as it should be')
     if load_metadata(check / 'fs_metadata.toml') != load_metadata(metadata):
         raise ValueError('File system metadata changed while repacking')
-    info.update(path=f'/product/{SEED_APK}', overlay=f'/product/{OVERLAY_APK}',
+    info.update(source=f'/product/{source_apk}', path=f'/product/{SEED_APK}', overlay=f'/product/{OVERLAY_APK}',
                 size_before=args.product.stat().st_size, size_after=output.stat().st_size)
     (args.output / 'webview-seed.json').write_text(json.dumps(info, indent=2) + '\n')
     shutil.rmtree(work)
