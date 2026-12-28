@@ -25,6 +25,17 @@ boot the script now runs `ksu_susfs add_sus_path` on it when `/data/adb/ksu/bin/
 that to app UIDs only, so zygote, system_server and the daemon still see the directory. Without SUSFS the script
 behaves as upstream's.
 
+`patches/0003-stop-tracing-init-after-boot.patch` extends the same `service.sh`. NeoZygisk keeps a ptrace on init
+for as long as the phone runs, to catch a zygote when init starts it. An app can measure that. The script waits for
+`sys.boot_completed` and then sends the monitor `ctl stop`, which detaches it from init. The zygotes keep their hooks.
+A zygote that dies afterwards comes back without hooks, so the script watches the zygote PIDs (every 10 seconds).
+When they change it sends `ctl start`, kills the bare zygotes once so that init starts them under the tracer again,
+waits for the new system_server and stops again. It does that once per boot at most, a second restart is left alone
+(reboot then). An empty file `keep_tracing` in the module directory switches all of this off.
+
+`ctl rearm` is not used for the repair: it hooks a running system_server late, and Vector v2.2 does not start from
+that (its daemon is not reachable under the late name).
+
 The first patch changes `gen_jni_hooks.py` and the `jni_hooks.hpp` generated from it. A patched build carries the ID of
 the patch set in the zip name, the release tag and the module version (`patched p...`).
 
@@ -67,5 +78,7 @@ ls .tmp/neozygisk/out
 * Hiding the work directory with `ksu_susfs add_sus_path`, run by hand on tokay, removed the last finding a
   detector had about Zygisk there. The same command run from `service.sh` (second patch) has not been through a
   reboot on a device yet.
+* `ctl stop` by hand on tokay removed the detector's init ptrace finding, with modules still working. The automatic
+  stop and the repair of a restarted zygote (third patch) were only simulated with stand-in commands so far.
 * Going back to an installed copy of the working module: replace `/data/adb/modules/zygisksu` with it, restore owner
   root and the labels `system_file` (`system_lib_file` for `lib` and `lib64`), remove `/data/system/neozygisk`, reboot.
