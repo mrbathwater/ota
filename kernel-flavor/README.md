@@ -88,13 +88,17 @@ what you want.
   [KernelSU-Next's Actions](https://github.com/KernelSU-Next/KernelSU-Next/actions/workflows/build-manager.yml),
   ideally the run of the commit in `KSU_VERSION_BASE`. It is signed with the same key as the releases.
 * SUSFS is only the kernel side. Without anything installed, the kernel already does this by itself (look for
-  `build defaults` in `dmesg`):
+  `build defaults` in `dmesg`: one line each, the one for `uname` only when the build found the stock kernel,
+  the one for mounts only after the first unlock):
   * From the start of the first zygote, `uname` reports the release and version of the kernel of the stock OS
     the release is based on (`stock_kernel_release` and `stock_kernel_version` in `*.kernel-info.json`). The
     build reads them from Google's OTA for that build. If it cannot find that OTA, the fields are empty and
     `uname` reports the kernel as it is.
-  * From the same moment, apps cannot find out through `getpriority` which other apps are running. Without
-    this, the uid of every running app shows, also of apps whose packages are hidden from the asking app.
+  * From the same moment, apps cannot find out which other apps are running by asking for the priority or
+    io priority of their uids (`getpriority`, `setpriority`, `ioprio_get`, `ioprio_set`). Without this, the
+    uid of every running app shows, also of apps whose packages are hidden from the asking app. An app still
+    gets an answer for its own uid. On the stock OS an app does see that other uids have processes: an app
+    looking for that sees none here. `ksu_susfs set_priority_uid_filter` with a list hides only those.
   * Once the device is unlocked for the first time after boot, mounts flagged as suspicious are hidden from all
     processes without root.
 * For everything else SUSFS has to be told what to do:

@@ -2,7 +2,13 @@
 
 Written 2026-12-23 as a handover. Read this before changing the flavor.
 
-## Status
+State on 2026-12-28: the flavor in use is `ksun` (pershoot's KernelSU-Next and SUSFS v2.4.0), built for bluejay,
+panther, tangorpro and tokay. The owner reported `ksun` booting on bluejay and tokay. There is no such report
+in these notes for panther and tangorpro. No device has booted the build defaults as they are now (lessons 36
+to 40), they are verified in QEMU only. The sections below are a log in the order things happened, older
+entries describe the state of their day, including "NOT yet booted" remarks.
+
+## Status on 2026-12-23 (the first flavor, `wksus`, since removed)
 
 - Works on a real Pixel 6a (bluejay), GrapheneOS 2026121601, installed through Custota from
   `https://mrbathwater.github.io/ota/wksus`.
@@ -133,6 +139,7 @@ borderline binder timing heuristic (hooks in system_server), self-signed boot st
     process, and early boot reads the kernel version (module loading). Same moment for hiding sus mounts.
     This path is not covered by the QEMU smoke test (needs Android's boot events), only the same kernel code
     driven through `ksu_susfs set_uname`. Check `dmesg | grep "build defaults"` on a device.
+    Superseded by lesson 36: that moment was too late for uname. Mount hiding is still applied there.
 28. sidex15's module binary lacks commands of pershoot's SUSFS (`set_priority_uid_filter`, `add_open_redirect`).
     `ksu_susfs` is now built from the pinned SUSFS sources (static) and published per OTA. With the runner's
     latest NDK, which the disk cleanup therefore keeps: binaries from the NDK r23 inside the kernel checkout
@@ -163,8 +170,8 @@ A device that has it selected falls back to Vanadium with the first OTA without 
     assets carry it as suffix `+app.vanadium.webview+`, consistently, so both are left alone.
 34. A package name belongs to whoever signed the installed copy. The genuine Google WebView and the seed
     cannot both be installed. Google's APK is not put into the (public) OTA. The swap module bind mounts a
-    private copy over the seed before the package manager scans. Untested on a device, also whether the
-    package manager takes the changed signature of a system package without complaint.
+    private copy over the seed before the package manager scans. The swap was never tested on a device and
+    is removed together with the seed. The seed itself booted and rendered pages on a Pixel 9.
     The 6a ships it as `TrichromeWebViewDualArch` (with a 32 bit library), same package otherwise. Found by
     CI: test what is device specific on every device, not on three of four.
 35. The seed costs only ~15 MB in the product image (ext4 shared blocks) but ~190 MB in the OTA: tokay is at
@@ -182,10 +189,33 @@ A device that has it selected falls back to Vanadium with the first OTA without 
     A list (`ksu_susfs set_priority_uid_filter a,b`) would be closer to stock, where running apps do show, but
     has to follow what is hidden on each device.
 
+38. Before moving the uname earlier, check who loads modules after that moment, on every device: on the
+    Pixel 9 the device modules (Wi-Fi, touch, audio, haptics) load 1.3 s after the first zygote is executed.
+    Read from the OTAs of all four devices: every loader (`/vendor/bin/insmod.sh`, the same file on all four,
+    and `init.display.sh` on the three older ones) finds its directory by looking for `modules.dep` and passes
+    it with `modprobe -d`. Android's modprobe asks uname only without `-d`, and then only for major.minor,
+    which stock and this kernel share. The kernel's own check of a module (vermagic) does not go through the
+    spoofed syscall. Still to be seen on a device.
+39. SUSFS applies the priority uid filter in four syscalls, and only two of them (getpriority, setpriority)
+    leave the asking app's own uid alone. ioprio_get and ioprio_set do not: with the filter for all app uids,
+    an app asking about its own uid by number got "no such process". Apps can call both (bionic's seccomp
+    allowlist). Corrected by apply-defaults.py, found by a review after the merge, not by the smoke test, which
+    only asked getpriority. It now asks all of it: other uid and own uid, by number and as 0, both syscalls.
+40. A test for a default has to ask every way in that the kernel code offers, not the one the detector in
+    front of us used. Grep the patched kernel for the function that decides (here
+    `susfs_is_priority_uid_filtered`) and cover each caller.
+
 ## Open points
 
-- Only bluejay is supported, other devices need their own entry in `deviceConfig` (partition layout and
-  build script differ).
+- A new device needs its own entry in `deviceConfig` (partition layout and build script differ). There are
+  entries for bluejay, panther, tangorpro and tokay.
+- The build defaults of lessons 36 to 40 have not run on a device yet. After the first boot: `dmesg | grep
+  "build defaults"`, Wi-Fi, touch, audio and haptics (their modules load after the uname changes), `uname -r`
+  against an app's `os.version`.
+- What still tells an app that this is not the stock OS: the WebView package (Vanadium), build properties and
+  fingerprint (Custota needs the real fingerprint), hardware attestation, ptrace based Zygisk if installed.
+  `/proc/version` still shows the real kernel, but the SELinux policy of the OS forbids apps to read it
+  (`neverallow untrusted_app_all proc_version`), it is visible to the shell and system apps.
 - pershoot force pushes `dev-susfs`. A pinned commit that GitHub has garbage collected fails the build with
   `Commit ... is gone`. Mirroring the two repos would remove that dependency.
 - A failing SUSFS patch stalls the flavor on the old version until the adapt list is updated. There is no
