@@ -8,7 +8,8 @@ set -o nounset -o pipefail -o errexit
 NEOZYGISK_REPO=${NEOZYGISK_REPO:-'https://github.com/JingMatrix/NeoZygisk.git'}
 # v2.4 plus 12 commits. Has to be a full commit ID, a branch or tag could move.
 NEOZYGISK_COMMIT=${NEOZYGISK_COMMIT:-'cc0bbba7c2e0215b0f3fe1fb27e2ee88ade9e688'}
-# Upstream CI uses whatever nightly is current. Pinned here so that the same commit gives the same build.
+# Upstream CI uses whatever nightly is current. Pinned here so that the compiler does not change between builds.
+# The zip is not bit for bit reproducible all the same: two builds of the same commit had different checksums.
 NEOZYGISK_RUST_TOOLCHAIN=${NEOZYGISK_RUST_TOOLCHAIN:-'nightly-2026-12-28'}
 NEOZYGISK_CARGO_NDK_VERSION=${NEOZYGISK_CARGO_NDK_VERSION:-'4.1.2'}
 
