@@ -77,11 +77,13 @@ ls .tmp/neozygisk/out
 * The patched build runs on tokay (GrapheneOS 2026121601, KernelSU-Next v3.4.2): Zygisk modules load in apps and
   the Vector manager opens. Not tried on bluejay, panther or tangorpro.
 * Hiding the work directory with `ksu_susfs add_sus_path`, run by hand on tokay, removed the last finding a
-  detector had about Zygisk there. The same command run from `service.sh` (second patch) has not been through a
-  reboot on a device yet.
+  detector had about Zygisk there. Run from `service.sh` (second patch) it does the same after a reboot.
 * `ctl stop` by hand on tokay removed the detector's init ptrace finding, with modules still working. The automatic
   stop works on tokay too. The first version of the watchdog (`p1195103`) took freshly forked children for new
   zygotes and restarted the zygotes about 10 seconds after boot; the repair itself then went through and left the
-  phone hooked and untraced. The fixed version was only simulated so far.
+  phone hooked and untraced. The fixed version (`p5d5aaf1`) boots tokay once, stops the tracer by itself and stays
+  in the background. Its repair of a restarted zygote has only been simulated.
+* With `p5d5aaf1` and Vector canary 3120 a detector on tokay has no finding about Zygisk, LSPosed or mounts left;
+  what remains are its two warnings about the unlocked boot state.
 * Going back to an installed copy of the working module: replace `/data/adb/modules/zygisksu` with it, restore owner
   root and the labels `system_file` (`system_lib_file` for `lib` and `lib64`), remove `/data/system/neozygisk`, reboot.
