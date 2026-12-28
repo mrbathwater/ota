@@ -1,7 +1,7 @@
 # NeoZygisk build
 
-Builds the [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) module from a pinned upstream commit, without any
-change to its code, and publishes the zip as a release of this repository.
+Builds the [NeoZygisk](https://github.com/JingMatrix/NeoZygisk) module from a pinned upstream commit plus the
+patches in `zygisk/patches`, and publishes the zip as a release of this repository.
 
 Why: upstream publishes release zips only for tags. The pinned commit is v2.4 plus 12 commits. Those contain,
 among others, "Remove the traces our own unloading leaves behind", "Present a uniform mount view across all isolated
@@ -10,21 +10,35 @@ The GrapheneOS support of v2.4 is part of the history of the pinned commit.
 
 This is not part of the OTA. It is a regular module zip, installed and removed in the KernelSU manager like any other.
 
+## The patch
+
+`patches/0001-grapheneos-17-qpr2-zygote-signatures.patch` adds two signatures to NeoZygisk's table of the zygote's
+`nativeForkAndSpecialize` and `nativeSpecializeAppProcess`. GrapheneOS 17 QPR2 has `long[] extraLongArgs` in front
+(which upstream knows) and additionally `int cgroupUid` after `uid` (which upstream knows for stock Android only).
+Without a matching signature the library is loaded into the zygote but hooks nothing: no module runs in apps.
+The signatures were read from `Zygote.java` of GrapheneOS tag `2026121600` and are the same two that a working,
+hand-patched v2.4 library of the fleet has on top of a clean v2.4 build, where they are the only difference.
+
+The patch changes `gen_jni_hooks.py` and the `jni_hooks.hpp` generated from it. A patched build carries the ID of
+the patch set in the zip name, the release tag and the module version (`patched p...`).
+
 ## How it works
 
 * `zygisk/build-neozygisk.sh` clones upstream, checks out `NEOZYGISK_COMMIT`, builds with upstream's own Gradle
-  build (`zipRelease`) and checks the result: expected files, module id, commit in the version, per-file checksums.
+  build (`zipRelease`) and checks the result: expected files, module id, commit in the version, per-file checksums,
+  and that the library knows the signatures in `NEOZYGISK_REQUIRED_SIGNATURES`.
   The Rust toolchain and cargo-ndk are pinned, upstream CI uses whatever nightly is current.
 * `.github/workflows/neozygisk.yaml` runs the script
   * on pull requests that touch `zygisk/` (build only, the zip is attached to the workflow run),
-  * on `main` and on manual runs: publishes release `neozygisk-<short commit>`, skipped when that release exists.
+  * on `main` and on manual runs: publishes release `neozygisk-<short commit>[-<patch ID>]`, skipped when that release exists.
 * The module keeps upstream's `updateJson`. Once upstream releases something newer than the pinned commit, the
   manager offers that update as usual.
 
 ## Updating
 
 Set `NEOZYGISK_COMMIT` to the full ID of a newer upstream commit. Bump `NEOZYGISK_RUST_TOOLCHAIN` when a newer
-commit needs it.
+commit needs it. The build fails when a patch no longer applies; delete the patch once upstream has the signatures.
+When GrapheneOS changes the signatures again, update the patch and `NEOZYGISK_REQUIRED_SIGNATURES`.
 
 ## Local build
 
@@ -39,10 +53,10 @@ ls .tmp/neozygisk/out
 ## Status
 
 * The build is verified to compile and to produce a complete module zip.
-* **The pinned commit `cc0bbba` does not work on tokay with GrapheneOS 2026121601 and KernelSU-Next v3.4.2.**
-  The phone boots and system_server is hooked, but app processes carry `libzygisk.so` without any hooks:
-  no Zygisk module runs in apps, the Vector manager crashes on start, and the work directory
-  `/data/system/neozygisk` is visible to apps. Upstream's v2.4 release works on the same phone.
-  The cause is not known. Release builds log almost nothing, a debug build (`zipDebug`) would be the next step.
-* Going back: install upstream's v2.4 zip, reboot, then remove the new work directory with
-  `rm -rf /data/system/neozygisk` as root (v2.4 uses `/data/adb/neozygisk`).
+* The unpatched build of `cc0bbba` and upstream's v2.4 release both do not work on tokay with GrapheneOS 2026121601:
+  the phone boots, but apps carry `libzygisk.so` without hooks, no Zygisk module runs in apps and the Vector manager
+  crashes on start. The missing signatures above explain that.
+* The patched build has not run on a device yet. Whether the other changes of the 12 commits (boot stages moved into
+  the tracer, work directory moved to `/data/system/neozygisk`) work on GrapheneOS is not known.
+* Going back to an installed copy of the working module: replace `/data/adb/modules/zygisksu` with it, restore owner
+  root and the labels `system_file` (`system_lib_file` for `lib` and `lib64`), remove `/data/system/neozygisk`, reboot.

@@ -35,7 +35,7 @@ jobs:
         id: check
         run: |
           source zygisk/build-neozygisk.sh
-          tag="neozygisk-${NEOZYGISK_COMMIT:0:7}"
+          tag=$(releaseTag)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           # Pull requests always build, they are the test of a new pin
           if [[ "${{ github.event_name }}" != 'pull_request' ]] &&
@@ -71,9 +71,10 @@ jobs:
           cd .tmp/neozygisk/out
           version=$(jq -r .module_version neozygisk-info.json)
           commit=$(jq -r .commit neozygisk-info.json)
+          patches=$(jq -r .patches neozygisk-info.json)
           # Not marked as latest: the OTA releases are the main releases of this repository
           gh release create "${{ steps.check.outputs.tag }}" --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" --latest=false \
             --title "NeoZygisk $version" \
-            --notes "NeoZygisk built without changes from https://github.com/JingMatrix/NeoZygisk/commit/$commit. See zygisk/README.md" \
+            --notes "NeoZygisk built from https://github.com/JingMatrix/NeoZygisk/commit/$commit. Patches from zygisk/patches: ${patches:-none}. See zygisk/README.md" \
             ./*.zip ./*.zip.sha256 neozygisk-info.json
