@@ -4,9 +4,9 @@ Written 2026-12-23 as a handover. Read this before changing the flavor.
 
 State on 2026-12-28: the flavor in use is `ksun` (pershoot's KernelSU-Next and SUSFS v2.4.0), built for bluejay,
 panther, tangorpro and tokay. The owner reported `ksun` booting on bluejay and tokay. There is no such report
-in these notes for panther and tangorpro. No device has booted the build defaults as they are now (lessons 36
-to 40), they are verified in QEMU only. The sections below are a log in the order things happened, older
-entries describe the state of their day, including "NOT yet booted" remarks.
+in these notes for panther and tangorpro. The build defaults as they are now (lessons 36 to 41) have booted on
+tokay only. The sections below are a log in the order things happened, older entries describe the state of
+their day, including "NOT yet booted" remarks.
 
 ## Status on 2026-12-23 (the first flavor, `wksus`, since removed)
 
@@ -205,13 +205,24 @@ A device that has it selected falls back to Vanadium with the first OTA without 
     front of us used. Grep the patched kernel for the function that decides (here
     `susfs_is_priority_uid_filtered`) and cover each caller.
 
+41. First boot of all of this on a Pixel 9 (build 57cc408, bug report and detector report of the owner):
+    `on_post_fs_data` at 12.87 s with both early defaults, the zygote at 14.01 s, mounts at 38.9 s. The device
+    modules loaded after the uname had changed (14.0 to 15.9 s), 326 modules, Wi-Fi firmware up, no version or
+    symbol errors. The detector reads the same release from `os.version`, the uname syscall and `uname -r`;
+    its kernel finding is gone. Its getpriority check sees 1 uid with tasks (its own) where it saw 80, none
+    without a package, and calls that consistent. From 2 red and 3 yellow sections to 1 and 2: what is left
+    is ptrace (Zygisk) and attestation (bootloader, TEE). The OTA without the seeded WebView removed that
+    package and wiped its data, Vanadium is the only provider again.
+    The uprobestats BPF programs fail to load with -22 in this boot and in the one before with the late
+    uname alike: not caused by the uname.
+
 ## Open points
 
 - A new device needs its own entry in `deviceConfig` (partition layout and build script differ). There are
   entries for bluejay, panther, tangorpro and tokay.
-- The build defaults of lessons 36 to 40 have not run on a device yet. After the first boot: `dmesg | grep
-  "build defaults"`, Wi-Fi, touch, audio and haptics (their modules load after the uname changes), `uname -r`
-  against an app's `os.version`.
+- The build defaults of lessons 36 to 41 have run on tokay only. On the other three the module loaders were
+  read from the OTA (lesson 38) but not seen booting with the earlier uname. After their first boot:
+  `dmesg | grep "build defaults"`, Wi-Fi, touch, audio and haptics, `uname -r` against an app's `os.version`.
 - What still tells an app that this is not the stock OS: the WebView package (Vanadium), build properties and
   fingerprint (Custota needs the real fingerprint), hardware attestation, ptrace based Zygisk if installed.
   `/proc/version` still shows the real kernel, but the SELinux policy of the OS forbids apps to read it

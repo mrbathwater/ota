@@ -1,0 +1,80 @@
+diff --git a/module/src/service.sh b/module/src/service.sh
+index 69e07d8..e2fe73a 100644
+--- a/module/src/service.sh
++++ b/module/src/service.sh
+@@ -14,8 +14,75 @@ hide_work_dir() {
+     /data/adb/ksu/bin/ksu_susfs add_sus_path "@WORK_DIRECTORY@" > /dev/null 2>&1
+ }
+ 
++# The tracer on init is needed for one thing: catching a zygote when init starts it. Once the
++# system has booted, the zygotes carry their hooks for life and every app is forked from
++# them, so the tracer is stopped. An app can measure a traced init, a stopped monitor it
++# cannot.
++#
++# A zygote that dies afterwards comes back without hooks, as nothing watches init then. So
++# the pids of the zygotes are watched. When they change, tracing is switched on again and
++# the new, bare zygotes are restarted once more, which hooks them the way a boot does.
++# That is done once per boot at most: every restart of system_server counts as a boot for
++# Android's crash loop protection. After that, or when the file keep_tracing exists in the
++# module directory, nothing is stopped or restarted here.
++: "${WATCH_INTERVAL:=10}"
++
++# Only the zygotes init started. A child a zygote has just forked still carries its name
++# until it is specialized, and would otherwise pass for a new zygote.
++zygote_pids() {
++  for pid in $(pidof zygote64 zygote | tr ' ' '\n' | sort -n); do
++    [ "$(sed 's/.*) [A-Za-z] \([0-9]*\) .*/\1/' "/proc/$pid/stat" 2> /dev/null)" = 1 ] && printf '%s ' "$pid"
++  done
++}
++
++# Whether one of the pids in $1 is among those in $2
++shares_pid() {
++  for pid in $1; do
++    case " $2 " in *" $pid "*) return 0 ;; esac
++  done
++  return 1
++}
++
++# Waits for a system_server other than $1: it is forked by a zygote that is past its injection
++wait_for_system_server() {
++  while :; do
++    server=$(pidof system_server)
++    [ -n "$server" ] && [ "$server" != "$1" ] && return 0
++    sleep 2
++  done
++}
++
++watch_zygote() {
++  until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done
++  "$TRACER" ctl stop
++  hooked=$(zygote_pids)
++  while sleep "$WATCH_INTERVAL"; do
++    now=$(zygote_pids)
++    # Nothing there means init is between a death and the restart
++    [ -z "$now" ] && continue
++    # While one hooked zygote is alive nothing was restarted: init restarts them together
++    shares_pid "$hooked" "$now" && continue
++    # Seen twice, so that a moment in the middle of a restart is not acted on
++    sleep 2
++    [ "$(zygote_pids)" = "$now" ] || continue
++    old_server=$(pidof system_server)
++    "$TRACER" ctl start
++    # shellcheck disable=SC2086 # one pid per word
++    kill $now
++    # Until init has started others
++    while [ -z "$(zygote_pids)" ] || [ "$(zygote_pids)" = "$now" ]; do sleep 1; done
++    wait_for_system_server "$old_server"
++    "$TRACER" ctl stop
++    hide_work_dir
++    return 0
++  done
++}
++
+ hide_work_dir
+ "$TRACER" stage service
+ status=$?
+ hide_work_dir
++if [ $status -eq 0 ] && [ ! -e "${0%/*}/keep_tracing" ]; then
++  watch_zygote < /dev/null > /dev/null 2>&1 &
++fi
+ exit $status
