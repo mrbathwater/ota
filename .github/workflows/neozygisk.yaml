@@ -1,0 +1,79 @@
+name: Build NeoZygisk
+
+# Builds the NeoZygisk module from the upstream commit pinned in zygisk/build-neozygisk.sh
+# and publishes the zip as a release of its own. Independent of devices and OTA versions.
+# See zygisk/README.md
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/neozygisk.yaml
+      - zygisk/**
+
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/neozygisk.yaml
+      - zygisk/**
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+
+      - name: Check if this commit of NeoZygisk has been published already
+        id: check
+        run: |
+          source zygisk/build-neozygisk.sh
+          tag="neozygisk-${NEOZYGISK_COMMIT:0:7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Pull requests always build, they are the test of a new pin
+          if [[ "${{ github.event_name }}" != 'pull_request' ]] &&
+            gh api "repos/${{ github.repository }}/releases/tags/$tag" > /dev/null 2>&1; then
+            echo "Release $tag exists, nothing to do"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Java
+        if: steps.check.outputs.build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build NeoZygisk
+        if: steps.check.outputs.build == 'true'
+        run: zygisk/build-neozygisk.sh
+
+      - name: Keep the module zip with this run
+        if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.check.outputs.tag }}
+          path: .tmp/neozygisk/out/
+          if-no-files-found: error
+
+      - name: Publish as release
+        if: steps.check.outputs.build == 'true' && github.event_name != 'pull_request'
+        run: |
+          cd .tmp/neozygisk/out
+          version=$(jq -r .module_version neozygisk-info.json)
+          commit=$(jq -r .commit neozygisk-info.json)
+          # Not marked as latest: the OTA releases are the main releases of this repository
+          gh release create "${{ steps.check.outputs.tag }}" --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" --latest=false \
+            --title "NeoZygisk $version" \
+            --notes "NeoZygisk built without changes from https://github.com/JingMatrix/NeoZygisk/commit/$commit. See zygisk/README.md" \
+            ./*.zip ./*.zip.sha256 neozygisk-info.json
