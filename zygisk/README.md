@@ -56,7 +56,10 @@ ls .tmp/neozygisk/out
 * The unpatched build of `cc0bbba` and upstream's v2.4 release both do not work on tokay with GrapheneOS 2026121601:
   the phone boots, but apps carry `libzygisk.so` without hooks, no Zygisk module runs in apps and the Vector manager
   crashes on start. The missing signatures above explain that.
-* The patched build has not run on a device yet. Whether the other changes of the 12 commits (boot stages moved into
-  the tracer, work directory moved to `/data/system/neozygisk`) work on GrapheneOS is not known.
+* The patched build runs on tokay (GrapheneOS 2026121601, KernelSU-Next v3.4.2): Zygisk modules load in apps and
+  the Vector manager opens. Not tried on bluejay, panther or tangorpro.
+* Since the pinned commit the work directory is `/data/system/neozygisk` (v2.4: `/data/adb/neozygisk`). Apps can
+  `stat` it there, which a detector reports. The kernel flavors can hide it from app UIDs with
+  `ksu_susfs add_sus_path /data/system/neozygisk`.
 * Going back to an installed copy of the working module: replace `/data/adb/modules/zygisksu` with it, restore owner
   root and the labels `system_file` (`system_lib_file` for `lib` and `lib64`), remove `/data/system/neozygisk`, reboot.
