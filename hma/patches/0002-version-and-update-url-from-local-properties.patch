@@ -1,0 +1,49 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+index 0161c73b..8751a486 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -64,11 +64,16 @@ fun getUncommittedSuffix(): String {
+ val gitVersionName: String get() {
+     val suffix = getUncommittedSuffix()
+ 
++    // Marks a build that carries patches of its own, see local.properties
+     return suffix.ifEmpty {
+         "oss-$gitCommitCountAfterOss"
+-    }
++    } + localProperties.getProperty("versionSuffix", "")
+ }
+ 
++// Where the module looks for updates of itself
++extra["updateJsonUrl"] = localProperties.getProperty(
++    "updateJsonUrl", "https://furkank.net/hma_oss_update_checker.json")
++
+ val gitCommitCount = "git rev-list refs/remotes/origin/master --count".execute().toInt()
+ 
+ // 432 is the count of commits before license changed
+@@ -82,7 +87,12 @@ extra["targetSdkVer"] = targetSdkVer
+ val minorSdkVer = 2
+ extra["minorSdkVer"] = minorSdkVer
+ 
+-val appVerCode = gitCommitCount + 0x6f7373 // commit count + 0xOSS
++// A build that carries patches of its own can be rebuilt without a new upstream commit.
++// versionCodeRevision in local.properties counts those rebuilds, so that each one is an update of the last.
++val versionCodeRevision = localProperties.getProperty("versionCodeRevision")?.toInt()
++val appVerCode = (gitCommitCount + 0x6f7373).let { // commit count + 0xOSS
++    if (versionCodeRevision == null) it else it * 100 + versionCodeRevision
++}
+ extra["appVerCode"] = appVerCode
+ val appVerName = gitVersionName
+ extra["appVerName"] = appVerName
+diff --git a/zygote/build.gradle.kts b/zygote/build.gradle.kts
+index 8500a05f..f1f8bc21 100644
+--- a/zygote/build.gradle.kts
++++ b/zygote/build.gradle.kts
+@@ -148,7 +148,7 @@ zygisk {
+     description = "A Zygisk module to hide your app list, settings, package installers and some more."
+     entrypoint = "org.frknkrc44.hma_oss.zygote.ZygoteEntry"
+     archiveName = "${rootProject.name}-ZYGISK-${android.defaultConfig.versionName}"
+-    updateJson = "https://furkank.net/hma_oss_update_checker.json"
++    updateJson = rootProject.extra["updateJsonUrl"] as String
+     isAddVariantToArchiveName = true
+ }
+ 

@@ -1,8 +1,8 @@
 diff --git a/module/src/service.sh b/module/src/service.sh
-index 69e07d8..e2fe73a 100644
+index 69e07d8..3c0df6f 100644
 --- a/module/src/service.sh
 +++ b/module/src/service.sh
-@@ -14,8 +14,75 @@ hide_work_dir() {
+@@ -14,8 +14,97 @@ hide_work_dir() {
      /data/adb/ksu/bin/ksu_susfs add_sus_path "@WORK_DIRECTORY@" > /dev/null 2>&1
  }
  
@@ -44,9 +44,31 @@ index 69e07d8..e2fe73a 100644
 +  done
 +}
 +
++init_is_traced() {
++  ! grep -q '^TracerPid:[[:space:]]*0$' /proc/1/status
++}
++
++# The monitor stops by interrupting init and detaching once init reports that stop. The
++# kernel drops a pending interrupt when init enters another trap first (a fork, a signal),
++# which a busy init does. The monitor then waits for a stop that never comes, with init
++# still traced. So the result is checked, and "start" takes the monitor out of that wait
++# so that the stop can be asked for again.
++stop_tracing() {
++  tries=0
++  while [ $tries -lt 10 ]; do
++    "$TRACER" ctl stop
++    sleep 2
++    init_is_traced || return 0
++    "$TRACER" ctl start
++    sleep 1
++    tries=$((tries + 1))
++  done
++  return 1
++}
++
 +watch_zygote() {
 +  until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done
-+  "$TRACER" ctl stop
++  stop_tracing
 +  hooked=$(zygote_pids)
 +  while sleep "$WATCH_INTERVAL"; do
 +    now=$(zygote_pids)
@@ -64,7 +86,7 @@ index 69e07d8..e2fe73a 100644
 +    # Until init has started others
 +    while [ -z "$(zygote_pids)" ] || [ "$(zygote_pids)" = "$now" ]; do sleep 1; done
 +    wait_for_system_server "$old_server"
-+    "$TRACER" ctl stop
++    stop_tracing
 +    hide_work_dir
 +    return 0
 +  done

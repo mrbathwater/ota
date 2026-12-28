@@ -34,6 +34,11 @@ zygotes is left and others are there it sends `ctl start`, kills the bare zygote
 waits for the new system_server and stops again. It does that once per boot at most, a second restart is left alone
 (reboot then). An empty file `keep_tracing` in the module directory switches all of this off.
 
+The stop is checked (`TracerPid` of init) and asked for again when init is still traced. The monitor stops by
+interrupting init and detaching when init reports that stop, and the kernel drops a pending interrupt when init
+enters another trap first, which leaves the monitor waiting with init still traced. That happened on tokay on one
+of three boots with the first version of this patch.
+
 `ctl rearm` is not used for the repair: it hooks a running system_server late, and Vector v2.2 does not start from
 that (its daemon is not reachable under the late name).
 
@@ -85,5 +90,7 @@ ls .tmp/neozygisk/out
   in the background. Its repair of a restarted zygote has only been simulated.
 * With `p5d5aaf1` and Vector canary 3120 a detector on tokay has no finding about Zygisk, LSPosed or mounts left;
   what remains are its two warnings about the unlocked boot state.
+* `p5d5aaf1` did not check its stop: on a later tokay boot init stayed traced. The version with the check and the
+  retry was only simulated so far.
 * Going back to an installed copy of the working module: replace `/data/adb/modules/zygisksu` with it, restore owner
   root and the labels `system_file` (`system_lib_file` for `lib` and `lib64`), remove `/data/system/neozygisk`, reboot.
