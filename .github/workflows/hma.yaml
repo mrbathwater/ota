@@ -1,0 +1,108 @@
+name: Build HMA-OSS
+
+# Builds the HMA-OSS module from upstream's newest release tag plus the patches in hma/patches,
+# signs its manager app with the fleet key and publishes the zip as a release of its own.
+# See hma/README.md
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/hma.yaml
+      - hma/**
+
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/hma.yaml
+      - hma/**
+
+  # Picks up new upstream releases
+  schedule:
+    - cron: '23 3 * * *'
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+        with:
+          # The module's version code counts the commits that changed the patches
+          fetch-depth: 0
+
+      - name: Check if this release of HMA-OSS has been published already
+        id: check
+        run: |
+          source hma/build-hma.sh
+          read -r upstream commit <<< "$(resolveTag)"
+          tag=$(releaseTag "$upstream")
+          echo "Upstream $upstream ($commit), release $tag"
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Pull requests always build, they are the test of a change
+          if [[ "${{ github.event_name }}" != 'pull_request' ]] &&
+            gh api "repos/${{ github.repository }}/releases/tags/$tag" > /dev/null 2>&1; then
+            echo "Release $tag exists, nothing to do"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Java
+        if: steps.check.outputs.build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build HMA-OSS
+        if: steps.check.outputs.build == 'true'
+        env:
+          # Built is the tag the check above saw, also if upstream releases in between
+          HMA_TAG: ${{ steps.check.outputs.upstream }}
+          HMA_KEYSTORE_BASE64: ${{ secrets.HMA_KEYSTORE_BASE64 }}
+          HMA_KEYSTORE_PASSWORD: ${{ secrets.HMA_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -z "$HMA_KEYSTORE_BASE64" && "${{ github.event_name }}" != 'pull_request' ]]; then
+            echo "::error::The secrets HMA_KEYSTORE_BASE64 and HMA_KEYSTORE_PASSWORD are missing, see hma/README.md"
+            exit 1
+          fi
+          hma/build-hma.sh
+
+      - name: Keep the module zip with this run
+        if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.check.outputs.tag }}
+          path: .tmp/hma/out/
+          if-no-files-found: error
+
+      - name: Publish as release
+        if: steps.check.outputs.build == 'true' && github.event_name != 'pull_request'
+        run: |
+          cd .tmp/hma/out
+          [[ "$(jq -r .signed_with hma-info.json)" == 'fleet key' ]] || { echo "::error::Not signed with the fleet key"; exit 1; }
+          version=$(jq -r .module_version hma-info.json)
+          upstream=$(jq -r .tag hma-info.json)
+          patches=$(jq -r .patches hma-info.json)
+          # Not marked as latest: the OTA releases are the main releases of this repository
+          gh release create "${{ steps.check.outputs.tag }}" --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" --latest=false \
+            --title "HMA-OSS $version" \
+            --notes "HMA-OSS built from https://github.com/frknkrc44/HMA-OSS/releases/tag/$upstream. Patches from hma/patches: $patches. See hma/README.md" \
+            ./*.zip ./*.zip.sha256 hma-info.json
+          # The module on the devices reads update.json from this one fixed place. Replaced last,
+          # so that it never points to a zip that is not there yet.
+          gh release view hma-oss-update --repo "${{ github.repository }}" > /dev/null 2>&1 ||
+            gh release create hma-oss-update --repo "${{ github.repository }}" --target "${{ github.sha }}" --latest=false \
+              --title "HMA-OSS update pointer" \
+              --notes "Holds update.json, which the HMA-OSS modules built here read to find their newest build. See hma/README.md"
+          gh release upload hma-oss-update --repo "${{ github.repository }}" --clobber update.json
