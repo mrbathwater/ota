@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
+#include <sys/resource.h>
+#include <signal.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -117,6 +119,36 @@ static void read_line(FILE *file, char *line, size_t size) {
     if (file && fgets(line, size, file)) line[strcspn(line, "\n")] = 0;
 }
 
+// The other default from that moment on: an app cannot tell through getpriority whether another app is running
+static void test_priority_uid_filter(void) {
+    pid_t running = fork();
+    if (running == 0) {
+        if (setgid(10200) || setuid(10200)) _exit(126);
+        pause();
+        _exit(0);
+    }
+    usleep(200 * 1000);
+    errno = 0;
+    getpriority(PRIO_USER, 10200);
+    check(errno == 0, "root sees that uid 10200 has a process (errno %d)", errno);
+
+    pid_t asking = fork();
+    if (asking == 0) {
+        if (setgid(10123) || setuid(10123)) _exit(126);
+        errno = 0;
+        getpriority(PRIO_USER, 10200);
+        int other = errno;
+        errno = 0;
+        getpriority(PRIO_USER, 10123);
+        _exit(other == ESRCH && errno == 0 ? 0 : 1);
+    }
+    int status = -1;
+    waitpid(asking, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "an app sees its own uid but not that uid 10200 has a process");
+    kill(running, SIGKILL);
+    waitpid(running, NULL, 0);
+}
+
 // What the build made the default: from the moment the first zygote is executed, uname reports the kernel of
 // the stock OS. The zygote remembers the kernel version for all apps, so it must already see it itself.
 static void test_default_uname(const struct utsname *real) {
@@ -136,6 +168,7 @@ static void test_default_uname(const struct utsname *real) {
     waitpid(pid, &status, 0);
     struct utsname uts;
     uname(&uts);
+    test_priority_uid_filter();
     if (!strcmp(mode, "default")) {
         check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the zygote itself sees the default uname");
         printf("KERNEL-SMOKE: default uname is %s %s\n", uts.release, uts.version);

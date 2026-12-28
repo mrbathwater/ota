@@ -252,6 +252,7 @@ function verifyKernel() {
   # The first two are the point of the exercise. The others are what GrapheneOS ships and what keeps the
   # original modules' expectations (signature enforcement, CFI, struct layout randomization) intact.
   for option in KSU KSU_SUSFS KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_KSTAT \
+    KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_PRIORITY_UID_FILTER \
     MODULE_SIG_FORCE MODVERSIONS CFI_CLANG RANDSTRUCT_FULL; do
     grep -qx "CONFIG_${option}=y" "$config" || fail "Built kernel does not have CONFIG_${option}=y"
   done
