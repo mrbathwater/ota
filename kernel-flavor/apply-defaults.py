@@ -10,6 +10,10 @@
   - Apps cannot find out through getpriority/setpriority which other apps are running (SUSFS' priority uid
     filter for all app uids). Otherwise the uid of every running app shows, also of apps whose packages are
     hidden from the asking app. ksu_susfs set_priority_uid_filter replaces the default with a list.
+- Independent of the defaults, a correction of that filter: SUSFS also applies it to ioprio_get/ioprio_set, but
+  there it forgets the exception for the asking app's own uid that getpriority/setpriority have. An app asking
+  about itself by uid would be told it has no processes, which no stock kernel says. Apps can reach these
+  syscalls (bionic's seccomp allowlist for apps has both).
 - Once the storage of the device is unlocked for the first time after boot (SUSFS watches for that anyway):
   mounts flagged as suspicious are hidden from all processes without root (otherwise off until userspace asks).
 
@@ -23,6 +27,11 @@ ANCHOR_FUNCTION = 'static void susfs_sdcard_cleanup_fn(struct work_struct *work)
 # KernelSU calls this when it sees the first zygote being executed (or its own userspace reporting post-fs-data)
 BOOT_EVENT_FUNCTION = 'void on_post_fs_data(void)\n{\n'
 BOOT_EVENT_ANCHOR = '    done = true;\n    pr_info("on_post_fs_data!\\n");\n'
+# block/ioprio.c, once in ioprio_set and once in ioprio_get. kernel/sys.c has the same line inside
+# 'else if (!uid_eq(uid, cred->uid))', here the check for the own uid is missing.
+IOPRIO_FILTER = 'if (current_uid().val >= 10000 && susfs_is_priority_uid_filtered(uid.val))'
+IOPRIO_FILTER_FIXED = ('if (current_uid().val >= 10000 && !uid_eq(uid, current_uid()) &&\n'
+                       '\t\t\t\t    susfs_is_priority_uid_filtered(uid.val))')
 REQUIRED = [
     'DEFINE_STATIC_KEY_FALSE(susfs_is_hide_sus_mnts_for_non_su_procs_enabled);',
     'static struct st_susfs_uname my_uname = {0};',
@@ -45,6 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, help='fs/susfs.c of the kernel')
     parser.add_argument('--boot-event', required=True, help='runtime/boot_event.c of KernelSU')
+    parser.add_argument('--ioprio', required=True, help='block/ioprio.c of the kernel')
     parser.add_argument('--release', help='uname release of the stock kernel')
     parser.add_argument('--version', help='uname version of the stock kernel')
     args = parser.parse_args()
@@ -120,6 +130,14 @@ static void susfs_apply_build_defaults(void)
     boot_event = boot_event.replace(BOOT_EVENT_ANCHOR, BOOT_EVENT_ANCHOR + '    susfs_apply_build_defaults_early();\n')
     with open(args.boot_event, 'w') as f:
         f.write(boot_event)
+    with open(args.ioprio) as f:
+        ioprio = f.read()
+    if ioprio.count(IOPRIO_FILTER) != 2 or 'uid_eq(uid, current_uid())' in ioprio:
+        sys.exit(f'{args.ioprio} has changed, expected exactly twice and without a check for the own uid: '
+                 + IOPRIO_FILTER)
+    with open(args.ioprio, 'w') as f:
+        f.write(ioprio.replace(IOPRIO_FILTER, IOPRIO_FILTER_FIXED))
+
     print('Applied build defaults to SUSFS' + (f': uname {args.release} {args.version}' if args.release else ''))
 
 

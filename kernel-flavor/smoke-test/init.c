@@ -120,6 +120,8 @@ static void read_line(FILE *file, char *line, size_t size) {
 }
 
 // The other default from that moment on: an app cannot tell through getpriority whether another app is running
+#define IOPRIO_WHO_USER 3
+
 static void test_priority_uid_filter(void) {
     pid_t running = fork();
     if (running == 0) {
@@ -132,19 +134,36 @@ static void test_priority_uid_filter(void) {
     getpriority(PRIO_USER, 10200);
     check(errno == 0, "root sees that uid 10200 has a process (errno %d)", errno);
 
+    errno = 0;
+    check(syscall(SYS_ioprio_get, IOPRIO_WHO_USER, 10200) >= 0, "root sees the io priority of uid 10200 (errno %d)", errno);
+
+    // The asking app reports which of the questions got a wrong answer, one bit each
     pid_t asking = fork();
     if (asking == 0) {
+        int wrong = 0;
         if (setgid(10123) || setuid(10123)) _exit(126);
         errno = 0;
         getpriority(PRIO_USER, 10200);
-        int other = errno;
+        if (errno != ESRCH) wrong |= 1;
         errno = 0;
         getpriority(PRIO_USER, 10123);
-        _exit(other == ESRCH && errno == 0 ? 0 : 1);
+        if (errno != 0) wrong |= 2;
+        errno = 0;
+        if (syscall(SYS_ioprio_get, IOPRIO_WHO_USER, 10200) != -1 || errno != ESRCH) wrong |= 4;
+        // Its own uid, by number and as 0 ("mine"): a stock kernel answers both
+        if (syscall(SYS_ioprio_get, IOPRIO_WHO_USER, 10123) < 0) wrong |= 8;
+        if (syscall(SYS_ioprio_get, IOPRIO_WHO_USER, 0) < 0) wrong |= 16;
+        _exit(wrong);
     }
     int status = -1;
     waitpid(asking, &status, 0);
-    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "an app sees its own uid but not that uid 10200 has a process");
+    int wrong = WIFEXITED(status) ? WEXITSTATUS(status) : 127;
+    check(wrong < 32, "the asking app could run (status %d)", status);
+    check(!(wrong & 1), "an app does not see through getpriority that uid 10200 has a process");
+    check(!(wrong & 2), "an app sees its own uid through getpriority");
+    check(!(wrong & 4), "an app does not see through ioprio_get that uid 10200 has a process");
+    check(!(wrong & 8), "an app sees its own uid through ioprio_get, asked by number");
+    check(!(wrong & 16), "an app sees its own uid through ioprio_get, asked as 0");
     kill(running, SIGKILL);
     waitpid(running, NULL, 0);
 }
