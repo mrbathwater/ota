@@ -1,8 +1,8 @@
 diff --git a/module/src/service.sh b/module/src/service.sh
-index 69e07d8..49cd88d 100644
+index 69e07d8..e2fe73a 100644
 --- a/module/src/service.sh
 +++ b/module/src/service.sh
-@@ -14,8 +14,59 @@ hide_work_dir() {
+@@ -14,8 +14,75 @@ hide_work_dir() {
      /data/adb/ksu/bin/ksu_susfs add_sus_path "@WORK_DIRECTORY@" > /dev/null 2>&1
  }
  
@@ -19,8 +19,20 @@ index 69e07d8..49cd88d 100644
 +# module directory, nothing is stopped or restarted here.
 +: "${WATCH_INTERVAL:=10}"
 +
++# Only the zygotes init started. A child a zygote has just forked still carries its name
++# until it is specialized, and would otherwise pass for a new zygote.
 +zygote_pids() {
-+  pidof zygote64 zygote | tr ' ' '\n' | sort -n | tr '\n' ' '
++  for pid in $(pidof zygote64 zygote | tr ' ' '\n' | sort -n); do
++    [ "$(sed 's/.*) [A-Za-z] \([0-9]*\) .*/\1/' "/proc/$pid/stat" 2> /dev/null)" = 1 ] && printf '%s ' "$pid"
++  done
++}
++
++# Whether one of the pids in $1 is among those in $2
++shares_pid() {
++  for pid in $1; do
++    case " $2 " in *" $pid "*) return 0 ;; esac
++  done
++  return 1
 +}
 +
 +# Waits for a system_server other than $1: it is forked by a zygote that is past its injection
@@ -40,7 +52,11 @@ index 69e07d8..49cd88d 100644
 +    now=$(zygote_pids)
 +    # Nothing there means init is between a death and the restart
 +    [ -z "$now" ] && continue
-+    [ "$now" = "$hooked" ] && continue
++    # While one hooked zygote is alive nothing was restarted: init restarts them together
++    shares_pid "$hooked" "$now" && continue
++    # Seen twice, so that a moment in the middle of a restart is not acted on
++    sleep 2
++    [ "$(zygote_pids)" = "$now" ] || continue
 +    old_server=$(pidof system_server)
 +    "$TRACER" ctl start
 +    # shellcheck disable=SC2086 # one pid per word
