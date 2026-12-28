@@ -536,45 +536,6 @@ function createKernelImages() {
 }
 
 # Creates an OTA (signed with our keys) that equals the upstream OTA, except for the kernel and its modules
-function webviewSeedDir() {
-  echo ".tmp/webview-seed/${DEVICE_ID}-${OTA_VERSION}"
-}
-
-# Seeds GrapheneOS' Vanadium WebView a second time into the product image, under the package name the WebView
-# has in the stock OS, see kernel-flavor/webview/seed-webview.py. Signed with the OTA key: the image is signed
-# with these keys anyway, and whoever updates this WebView later has to hold the same key.
-# Needs the Android SDK (build tools and a platform) for aapt2, zipalign and apksigner.
-function createWebviewSeed() {
-  local seedDir buildTools androidJar sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-  seedDir="$(webviewSeedDir)"
-  buildTools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sort -V | tail -n1)
-  androidJar=$(find "$sdk/platforms" -mindepth 2 -maxdepth 2 -name android.jar 2> /dev/null | sort -V | tail -n1)
-  if [[ ! -x "$buildTools/apksigner" || ! -f "$androidJar" ]]; then
-    printRed "Seeding the WebView needs the build tools and a platform of the Android SDK, set ANDROID_HOME"
-    exit 1
-  fi
-
-  downloadAndVerifyFromChenxiaolong 'afsr' "$AFSR_VERSION"
-  rm -rf "$seedDir" .tmp/webview-seed-work
-  mkdir -p "$seedDir" .tmp/webview-seed-work
-  .tmp/avbroot ota extract --input ".tmp/$OTA_TARGET.zip" --directory .tmp/webview-seed-work --partition product
-
-  # apksigner wants the key unencrypted. It only ever exists in this file, which is removed right after.
-  local key=.tmp/webview-seed-work/key.pk8 passArgs=()
-  if [ -v PASSPHRASE_OTA ]; then passArgs=("-passin" "env:PASSPHRASE_OTA"); fi
-  (umask 077 && openssl pkcs8 -topk8 -nocrypt -outform DER -in "$KEY_OTA" "${passArgs[@]}" -out "$key")
-  local result=0
-  PATH="$PWD/.tmp:$PATH" python3 kernel-flavor/webview/seed-webview.py --product .tmp/webview-seed-work/product.img \
-    --output "$seedDir" --work .tmp/webview-seed-work/seed --key "$key" --cert "$CERT_OTA" \
-    --build-tools "$buildTools" --android-jar "$androidJar" || result=$?
-  rm -rf .tmp/webview-seed-work
-  if [[ $result -ne 0 ]]; then
-    printRed "Seeding the WebView failed"
-    exit 1
-  fi
-  (cd kernel-flavor/webview/module && zip -q -r -X - .) > "$seedDir/webview-swap-module.zip"
-}
-
 function replaceKernelInOta() {
   local outputFile="$1" imagesDir partition
   imagesDir="$(kernelImagesDir)"
@@ -606,11 +567,6 @@ function replaceKernelInOta() {
   fi
 
   .tmp/avbroot ota verify --input ".tmp/$OTA_TARGET.zip"
-  # Only after the OTA is verified: this takes an APK out of it and signs it
-  if [[ "${WEBVIEW_SEED:-true}" == 'true' ]]; then
-    createWebviewSeed
-    args+=("--replace" "product" "$(webviewSeedDir)/product.img")
-  fi
   .tmp/avbroot ota patch "${args[@]}"
   .tmp/avbroot key extract-avb "${extractArgs[@]}"
   printGreen "Replaced kernel in ${outputFile}: $(jq -c . "$imagesDir/kernel-info.json")"
@@ -648,11 +604,6 @@ function releaseOta() {
       uploadFile "$(kernelImagesDir)/kernel-info.json" "${assetName%.zip}.kernel-info.json" "application/json"
       # The tool to configure the SUSFS of this kernel on the device, see kernel-flavor/README.md
       uploadFile "$(kernelImagesDir)/ksu_susfs" "${assetName%.zip}.ksu_susfs" "application/octet-stream"
-      if [[ -f "$(webviewSeedDir)/webview-seed.apk" ]]; then
-        # The seeded WebView as it is inside this OTA, and the module to put another one in its place
-        uploadFile "$(webviewSeedDir)/webview-seed.apk" "${assetName%.zip}.webview-seed.apk" "application/vnd.android.package-archive"
-        uploadFile "$(webviewSeedDir)/webview-swap-module.zip" "${assetName%.zip}.webview-swap-module.zip" "application/zip"
-      fi
     fi
   done
 }

@@ -87,12 +87,16 @@ what you want.
   `manager` artifact of a "Build Manager" run on the `dev` branch from
   [KernelSU-Next's Actions](https://github.com/KernelSU-Next/KernelSU-Next/actions/workflows/build-manager.yml),
   ideally the run of the commit in `KSU_VERSION_BASE`. It is signed with the same key as the releases.
-* SUSFS is only the kernel side. Without anything installed, the kernel already does this by itself, once the
-  device is unlocked for the first time after boot (look for `build defaults` in `dmesg`):
-  * mounts flagged as suspicious are hidden from all processes without root,
-  * `uname` reports the release and version of the kernel of the stock OS the release is based on
-    (`stock_kernel_release` and `stock_kernel_version` in `*.kernel-info.json`). The build reads them from Google's
-    OTA for that build. If it cannot find that OTA, the fields are empty and `uname` reports the kernel as it is.
+* SUSFS is only the kernel side. Without anything installed, the kernel already does this by itself (look for
+  `build defaults` in `dmesg`):
+  * From the start of the first zygote, `uname` reports the release and version of the kernel of the stock OS
+    the release is based on (`stock_kernel_release` and `stock_kernel_version` in `*.kernel-info.json`). The
+    build reads them from Google's OTA for that build. If it cannot find that OTA, the fields are empty and
+    `uname` reports the kernel as it is.
+  * From the same moment, apps cannot find out through `getpriority` which other apps are running. Without
+    this, the uid of every running app shows, also of apps whose packages are hidden from the asking app.
+  * Once the device is unlocked for the first time after boot, mounts flagged as suspicious are hidden from all
+    processes without root.
 * For everything else SUSFS has to be told what to do:
   * [sidex15's SUSFS module](https://github.com/sidex15/susfs4ksu-module) (R27 or newer) has a UI, scripts for
     each boot stage and spoofs some properties. Its `ksu_susfs` tool is built for the upstream SUSFS and does
@@ -100,23 +104,10 @@ what you want.
     setting `default`: set it to the same values or switch its uname spoofing off.
   * `*.ksu_susfs` next to each OTA on the release is the tool built from the very sources of that kernel
     (static binary, checksum in `*.kernel-info.json`). It is what the smoke test drives. It knows all commands,
-    e.g. `set_priority_uid_filter <packages>` (hide that apps are running from `getpriority`) and
+    e.g. `set_priority_uid_filter <packages>` (replaces the default for all apps with a list of apps) and
     `add_open_redirect` (serve another file under a path, e.g. a hosts file, without a mount). Copy it to the
     device and run it as root, `ksu_susfs` without arguments lists the commands. Settings do not survive a
     reboot, put the calls in a boot script of a module.
-* A second WebView is seeded as system app: GrapheneOS' Vanadium WebView under the package name the WebView
-  has in the stock OS, `com.google.android.webview`, at `/product/app/WebViewGoogle`
-  ([`webview/seed-webview.py`](webview/seed-webview.py)). Only the package name in manifest and resource table
-  is changed, code and assets are GrapheneOS'. It is signed with the OTA key. Vanadium stays the default:
-  nothing changes until "Android System WebView" is chosen under Developer options > WebView implementation.
-  * It is the Vanadium of the OS release and is replaced with every OTA. `*.webview-seed.apk` on the release is
-    the same file. A newer one signed with the same key installs as a normal update on top.
-  * What still tells it apart: its signature, and the names of the asset files inside the APK.
-  * `*.webview-swap-module.zip` is a module that shows the system an APK of your own in its place: put it at
-    `/data/adb/webview-swap/WebViewGoogle.apk` and reboot, `last.log` next to it says what happened. Disable the
-    module and reboot to get the seeded one back. The APK has to work as system app on its own, e.g. Google's
-    needs its Trichrome library installed in exactly the same version. Not tested on a device.
-  * `WEBVIEW_SEED=false` builds without all of this.
 * Coming from the `magisk` flavor: both use `/data/adb/modules`. Remove the Magisk modules (or all of Magisk in
   its app) before switching the Custota URL, otherwise KernelSU loads modules that were installed for Magisk.
 * Custota only installs an OTA with a newer OS version. To switch flavors on the same OS version, enable

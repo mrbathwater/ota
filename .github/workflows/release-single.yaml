@@ -274,7 +274,7 @@ jobs:
           for key_value_pair in "${env_vars[@]}"; do
             echo "$key_value_pair" >> $GITHUB_ENV
           done
-      - run: sudo apt-get install -y jq curl git zip openssl
+      - run: sudo apt-get install -y jq curl git
       - name: Get kernel images from the build job
         uses: actions/download-artifact@v4
         with:

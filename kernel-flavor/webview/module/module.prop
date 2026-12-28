@@ -1,6 +1,0 @@
-id=webview-swap
-name=WebView swap
-version=v1
-versionCode=1
-author=mrbathwater/ota
-description=Puts your own copy of the WebView of the stock OS in the place of the seeded one. Put the APK at /data/adb/webview-swap/WebViewGoogle.apk and reboot.

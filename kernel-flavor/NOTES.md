@@ -145,7 +145,13 @@ borderline binder timing heuristic (hooks in system_server), self-signed boot st
 30. HMA-OSS: its `custom_rom` preset has no GrapheneOS packages, a template is needed for those. Its
     `input_method` preset claims Gboard is the keyboard, which only holds up when Gboard is installed.
 
-## 2026-12-27: seeded WebView
+## 2026-12-27: seeded WebView (built, booted, removed again)
+
+Removed on 2026-12-28 at the owner's wish, the code is in the history (`kernel-flavor/webview/`, merged with
+PR #12). It worked on a Pixel 9: the framework listed both, the renamed one rendered pages. What it cost: 190 MB
+per OTA, and it lagged behind Vanadium between OTAs (the App Store only updates `app.vanadium.webview`).
+Also still to rename back then: the label in the manifest ("Vanadium System WebView") and the icon.
+A device that has it selected falls back to Vanadium with the first OTA without it.
 
 31. Apps do not ask whether a WebView is installed but which one serves them (one for the whole system), and
     its APK path is in their own maps. Hiding the package does not help, only another provider does.
@@ -163,6 +169,18 @@ borderline binder timing heuristic (hooks in system_server), self-signed boot st
     CI: test what is device specific on every device, not on three of four.
 35. The seed costs only ~15 MB in the product image (ext4 shared blocks) but ~190 MB in the OTA: tokay is at
     2.04 GB, GitHub's limit for a release asset is 2 GiB (2.147 GB).
+
+## 2026-12-28: first boot with the build defaults
+
+36. Applying the default uname when the storage is unlocked was too late: the zygote had read the kernel version
+    before (os.version of every app) and a detector compares that with uname. KernelSU sees the first zygote
+    being executed (`on_post_fs_data`, on the device 4.6 s after boot, the zygote at 5.9 s): applied there.
+    The smoke test executes a stand-in for the zygote, so this path is covered now.
+37. getpriority(PRIO_USER, uid) tells an app which uids have processes. 14 uids had no package the detector
+    could see: exactly the hidden ones (Seedvault, GrapheneOS apps, Auditor, the KernelSU manager, ...).
+    SUSFS' priority uid filter is now on for all app uids by default. Root and the own uid are not affected.
+    A list (`ksu_susfs set_priority_uid_filter a,b`) would be closer to stock, where running apps do show, but
+    has to follow what is hidden on each device.
 
 ## Open points
 

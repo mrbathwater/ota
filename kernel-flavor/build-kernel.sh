@@ -196,7 +196,8 @@ function integrateSusfs() {
   else
     print "No kernel identity of the stock OS given, uname will report this kernel as it is"
   fi
-  python3 "$SCRIPT_DIR/apply-defaults.py" --source "$KERNEL_SRC/fs/susfs.c" "${defaults[@]}"
+  python3 "$SCRIPT_DIR/apply-defaults.py" --source "$KERNEL_SRC/fs/susfs.c" \
+    --boot-event "$KERNEL_SRC/drivers/kernelsu/runtime/boot_event.c" "${defaults[@]}"
 }
 
 # The userspace tool that configures SUSFS, from the same sources as the kernel side. Modules from elsewhere
@@ -251,6 +252,7 @@ function verifyKernel() {
   # The first two are the point of the exercise. The others are what GrapheneOS ships and what keeps the
   # original modules' expectations (signature enforcement, CFI, struct layout randomization) intact.
   for option in KSU KSU_SUSFS KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_KSTAT \
+    KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_PRIORITY_UID_FILTER \
     MODULE_SIG_FORCE MODVERSIONS CFI_CLANG RANDSTRUCT_FULL; do
     grep -qx "CONFIG_${option}=y" "$config" || fail "Built kernel does not have CONFIG_${option}=y"
   done
