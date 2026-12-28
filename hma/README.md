@@ -40,8 +40,9 @@ build has to be signed with one and the same key, and that key is not upstream's
 app is signed with anything else. Losing the key means a new key, a new expected certificate and the first
 installation below once more on every device. It is unrelated to the AVB and OTA keys.
 
-Without the secrets a pull request still builds, with the debug key of the runner: that shows that the patches
-apply and compile. Its zip is named `...-DEBUG-KEY-do-not-install.zip` and is never published. Builds on `main`
+Without the secrets a pull request still builds, with a key that is made up for that one build and thrown away:
+that shows that the patches apply and compile. Its zip is named `...-THROWAWAY-KEY-do-not-install.zip` and is never
+published. Builds on `main`
 fail without the secrets.
 
 ## Versions and updates
@@ -81,7 +82,7 @@ this. Export a backup in the app first all the same.
 ## Running it locally
 
 ```shell
-ANDROID_HOME=/path/to/sdk hma/build-hma.sh                  # newest upstream tag, debug key
+ANDROID_HOME=/path/to/sdk hma/build-hma.sh                  # newest upstream tag, throwaway key
 HMA_TAG=oss-179 HMA_KEYSTORE_BASE64=... HMA_KEYSTORE_PASSWORD=... hma/build-hma.sh
 ```
 

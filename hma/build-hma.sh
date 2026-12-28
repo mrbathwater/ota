@@ -17,7 +17,7 @@ HMA_CHANGELOG_URL=${HMA_CHANGELOG_URL:-'https://raw.githubusercontent.com/mrbath
 
 # The key the manager app is signed with. The module only talks to a manager app signed with the key it was built
 # with, and Android only updates an app in place when the key stays the same, so every build has to use this key.
-# Without it the build uses the debug key of the machine: good for checking that the patches compile, nothing else.
+# Without it the build makes up a key and throws it away: good for checking that the patches compile, nothing else.
 HMA_KEYSTORE_BASE64=${HMA_KEYSTORE_BASE64:-''}
 HMA_KEYSTORE_PASSWORD=${HMA_KEYSTORE_PASSWORD:-''}
 HMA_KEY_ALIAS=${HMA_KEY_ALIAS:-'hma'}
@@ -131,21 +131,29 @@ versionSuffix=-$id
 versionCodeRevision=$revision
 updateJsonUrl=$HMA_UPDATE_JSON_URL
 EOF
-  SIGNED_WITH='debug key'
+  # Outside of the checkout, so that it can not end up in anything that is built or uploaded
+  local password=$HMA_KEYSTORE_PASSWORD
+  KEYSTORE="$HMA_WORK_DIR/signing.jks"
+  rm -f "$KEYSTORE"
   if [[ -n "$HMA_KEYSTORE_BASE64" ]]; then
-    [[ -n "$HMA_KEYSTORE_PASSWORD" ]] || fail "HMA_KEYSTORE_BASE64 is set but HMA_KEYSTORE_PASSWORD is not"
-    # Outside of the checkout, so that it can not end up in anything that is built or uploaded
-    KEYSTORE="$HMA_WORK_DIR/signing.jks"
+    [[ -n "$password" ]] || fail "HMA_KEYSTORE_BASE64 is set but HMA_KEYSTORE_PASSWORD is not"
     (umask 077 && base64 --decode <<< "$HMA_KEYSTORE_BASE64" > "$KEYSTORE") || fail "HMA_KEYSTORE_BASE64 is not valid base64"
-    (umask 077 && cat >> "$props" << EOF
-fileDir=$KEYSTORE
-storePassword=$HMA_KEYSTORE_PASSWORD
-keyAlias=$HMA_KEY_ALIAS
-keyPassword=$HMA_KEYSTORE_PASSWORD
-EOF
-    )
     SIGNED_WITH='fleet key'
+  else
+    # A key that exists for this one build only. A fresh machine has no debug key either, and the build needs one.
+    password=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
+    (umask 077 && keytool -genkeypair -keystore "$KEYSTORE" -storetype JKS -alias "$HMA_KEY_ALIAS" -keyalg RSA -keysize 2048 \
+      -validity 1 -storepass "$password" -keypass "$password" -dname 'CN=throwaway' > /dev/null 2>&1) ||
+      fail "Could not create a throwaway key"
+    SIGNED_WITH='throwaway key'
   fi
+  (umask 077 && cat >> "$props" << EOF
+fileDir=$KEYSTORE
+storePassword=$password
+keyAlias=$HMA_KEY_ALIAS
+keyPassword=$password
+EOF
+  )
 }
 
 function buildModule() {
@@ -190,7 +198,7 @@ function verifyAndPublish() {
   mkdir -p "$HMA_OUT_DIR"
   local name versionCode
   name="HMA-OSS-ZYGISK-oss-$number-$id.zip"
-  [[ "$SIGNED_WITH" == 'fleet key' ]] || name="HMA-OSS-ZYGISK-oss-$number-$id-DEBUG-KEY-do-not-install.zip"
+  [[ "$SIGNED_WITH" == 'fleet key' ]] || name="HMA-OSS-ZYGISK-oss-$number-$id-THROWAWAY-KEY-do-not-install.zip"
   cp "$zip" "$HMA_OUT_DIR/$name"
   (cd "$HMA_OUT_DIR" && sha256sum "$name" > "$name.sha256")
   versionCode=$(grep '^versionCode=' "$check/module.prop" | cut -d= -f2-)
