@@ -1,0 +1,24 @@
+diff --git a/module/src/service.sh b/module/src/service.sh
+index a7d2161..69e07d8 100644
+--- a/module/src/service.sh
++++ b/module/src/service.sh
+@@ -4,4 +4,18 @@
+ # invokes boot stages by file name. One tracer is installed, for the ABI it injects.
+ TRACER=${0%/*}/bin/zygisk-ptrace64
+ [ -f "$TRACER" ] || TRACER=${0%/*}/bin/zygisk-ptrace32
+-exec "$TRACER" stage service
++
++# The work directory sits in /data/system, where an app can stat it even though it cannot
++# enter. Where the kernel has SUSFS, hide it from app uids. The mark lives in memory only,
++# so this runs on every boot: once before the stage, which may take its time, and once
++# after it in case the directory was only made there.
++hide_work_dir() {
++  [ -x /data/adb/ksu/bin/ksu_susfs ] && [ -d "@WORK_DIRECTORY@" ] &&
++    /data/adb/ksu/bin/ksu_susfs add_sus_path "@WORK_DIRECTORY@" > /dev/null 2>&1
++}
++
++hide_work_dir
++"$TRACER" stage service
++status=$?
++hide_work_dir
++exit $status

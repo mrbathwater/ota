@@ -10,7 +10,7 @@ The GrapheneOS support of v2.4 is part of the history of the pinned commit.
 
 This is not part of the OTA. It is a regular module zip, installed and removed in the KernelSU manager like any other.
 
-## The patch
+## The patches
 
 `patches/0001-grapheneos-17-qpr2-zygote-signatures.patch` adds two signatures to NeoZygisk's table of the zygote's
 `nativeForkAndSpecialize` and `nativeSpecializeAppProcess`. GrapheneOS 17 QPR2 has `long[] extraLongArgs` in front
@@ -19,7 +19,13 @@ Without a matching signature the library is loaded into the zygote but hooks not
 The signatures were read from `Zygote.java` of GrapheneOS tag `2026121600` and are the same two that a working,
 hand-patched v2.4 library of the fleet has on top of a clean v2.4 build, where they are the only difference.
 
-The patch changes `gen_jni_hooks.py` and the `jni_hooks.hpp` generated from it. A patched build carries the ID of
+`patches/0002-hide-work-directory-with-susfs.patch` changes the module's `service.sh`. Since the pinned commit the
+work directory is `/data/system/neozygisk` (v2.4: `/data/adb/neozygisk`), where an app can `stat` it. On every
+boot the script now runs `ksu_susfs add_sus_path` on it when `/data/adb/ksu/bin/ksu_susfs` exists. SUSFS applies
+that to app UIDs only, so zygote, system_server and the daemon still see the directory. Without SUSFS the script
+behaves as upstream's.
+
+The first patch changes `gen_jni_hooks.py` and the `jni_hooks.hpp` generated from it. A patched build carries the ID of
 the patch set in the zip name, the release tag and the module version (`patched p...`).
 
 ## How it works
@@ -58,8 +64,8 @@ ls .tmp/neozygisk/out
   crashes on start. The missing signatures above explain that.
 * The patched build runs on tokay (GrapheneOS 2026121601, KernelSU-Next v3.4.2): Zygisk modules load in apps and
   the Vector manager opens. Not tried on bluejay, panther or tangorpro.
-* Since the pinned commit the work directory is `/data/system/neozygisk` (v2.4: `/data/adb/neozygisk`). Apps can
-  `stat` it there, which a detector reports. The kernel flavors can hide it from app UIDs with
-  `ksu_susfs add_sus_path /data/system/neozygisk`.
+* Hiding the work directory with `ksu_susfs add_sus_path`, run by hand on tokay, removed the last finding a
+  detector had about Zygisk there. The same command run from `service.sh` (second patch) has not been through a
+  reboot on a device yet.
 * Going back to an installed copy of the working module: replace `/data/adb/modules/zygisksu` with it, restore owner
   root and the labels `system_file` (`system_lib_file` for `lib` and `lib64`), remove `/data/system/neozygisk`, reboot.
