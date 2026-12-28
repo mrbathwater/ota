@@ -26,7 +26,12 @@ cp "$OUT_DIR/ksu_susfs" "$WORK_DIR/root/ksu_susfs"
 {
   r=$(info stock_kernel_release); echo "${r:-9.9.9-smoke-test}"
   v=$(info stock_kernel_version); echo "${v:-#1 SMP PREEMPT smoke test}"
+  # Third line: whether the kernel has these as its own default, applied when the first zygote starts
+  if [[ -n "$r" ]]; then echo default; else echo none; fi
 } > "$WORK_DIR/root/uname"
+# A stand-in for the zygote: KernelSU watches for /system/bin/app_process being executed with -Xzygote
+mkdir -p "$WORK_DIR/root/system/bin"
+cp "$WORK_DIR/root/init" "$WORK_DIR/root/system/bin/app_process"
 (cd "$WORK_DIR/root" && mkdir dev && find . | cpio --quiet -o -H newc -R 0:0 | gzip > "$WORK_DIR/initramfs.cpio.gz")
 
 # Unknown parameters with a value are passed to init as environment variables

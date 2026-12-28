@@ -196,7 +196,8 @@ function integrateSusfs() {
   else
     print "No kernel identity of the stock OS given, uname will report this kernel as it is"
   fi
-  python3 "$SCRIPT_DIR/apply-defaults.py" --source "$KERNEL_SRC/fs/susfs.c" "${defaults[@]}"
+  python3 "$SCRIPT_DIR/apply-defaults.py" --source "$KERNEL_SRC/fs/susfs.c" \
+    --boot-event "$KERNEL_SRC/drivers/kernelsu/runtime/boot_event.c" "${defaults[@]}"
 }
 
 # The userspace tool that configures SUSFS, from the same sources as the kernel side. Modules from elsewhere

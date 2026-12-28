@@ -117,6 +117,34 @@ static void read_line(FILE *file, char *line, size_t size) {
     if (file && fgets(line, size, file)) line[strcspn(line, "\n")] = 0;
 }
 
+// What the build made the default: from the moment the first zygote is executed, uname reports the kernel of
+// the stock OS. The zygote remembers the kernel version for all apps, so it must already see it itself.
+static void test_default_uname(const struct utsname *real) {
+    char release[128], version[128], mode[16];
+    FILE *file = fopen("/uname", "r");
+    read_line(file, release, sizeof(release));
+    read_line(file, version, sizeof(version));
+    read_line(file, mode, sizeof(mode));
+    if (file) fclose(file);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/system/bin/app_process", "app_process", "-Xzygote", release, version, mode, NULL);
+        _exit(127);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    struct utsname uts;
+    uname(&uts);
+    if (!strcmp(mode, "default")) {
+        check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the zygote itself sees the default uname");
+        printf("KERNEL-SMOKE: default uname is %s %s\n", uts.release, uts.version);
+        check(!strcmp(uts.release, release) && !strcmp(uts.version, version), "default uname is the one of the stock kernel");
+    } else {
+        check(!strcmp(uts.release, real->release) && !strcmp(uts.version, real->version), "no default uname, kernel reports itself");
+    }
+}
+
 // The userspace tool understands this kernel: uname can be replaced and restored, mounts can be hidden
 static void test_ksu_susfs(const struct utsname *real) {
     char release[128], version[128];
@@ -146,6 +174,13 @@ static void test_ksu_susfs(const struct utsname *real) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) return 0;
+    if (argc > 4 && !strcmp(argv[1], "-Xzygote")) {
+        // The stand-in for the zygote, see test_default_uname
+        struct utsname uts;
+        uname(&uts);
+        if (strcmp(argv[4], "default")) return 0;
+        return strcmp(uts.release, argv[2]) || strcmp(uts.version, argv[3]);
+    }
 
     mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
     int console = open("/dev/console", O_RDWR);
@@ -186,6 +221,7 @@ int main(int argc, char **argv) {
     if (expected_susfs)
         check(!strcmp(susfs.susfs_version, expected_susfs), "SUSFS version is %s", expected_susfs);
 
+    test_default_uname(&uts);
     test_ksu_susfs(&uts);
 
     exercise_hooks(argv[0]);

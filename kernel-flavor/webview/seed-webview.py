@@ -2,7 +2,7 @@
 """Seeds a second WebView into the product image: GrapheneOS' own Vanadium WebView under the package name of
 the WebView of the stock OS.
 
-- The APK is the one from the image, with only its package name changed (manifest and resource table). Code,
+- The APK is the one from the image, with only its package name and label changed (manifest, resource table). Code,
   native library and assets are byte for byte GrapheneOS'. Signed with the given key, because a changed APK
   cannot keep GrapheneOS' signature.
 - An overlay for the framework adds it to the WebView implementations that can be chosen in the developer
@@ -23,6 +23,9 @@ from pathlib import Path
 
 OLD_PACKAGE = 'app.vanadium.webview'
 NEW_PACKAGE = 'com.google.android.webview'
+# The name the WebView has for the user, e.g. in the developer options. Apps can read it too.
+OLD_LABEL = 'Vanadium System WebView'
+NEW_LABEL = 'Android System WebView'
 SEED_DIR = 'app/WebViewGoogle'
 SEED_APK = f'{SEED_DIR}/WebViewGoogle.apk'
 OVERLAY_APK = 'overlay/WebViewSeedOverlay.apk'
@@ -50,21 +53,23 @@ def run(*args, cwd=None, stdout=None):
 
 
 def rename(value: str) -> str:
+    if value == OLD_LABEL:
+        return NEW_LABEL
     # The package itself and names derived from it (authorities, task affinity), not e.g. app.vanadium.config
     if value == OLD_PACKAGE or value.startswith(OLD_PACKAGE + '.'):
         return NEW_PACKAGE + value[len(OLD_PACKAGE):]
     return value
 
 
-def rename_in_manifest(data: bytes) -> tuple[bytes, list[str]]:
-    """Rewrites the string pool of a binary XML file. Everything else refers to strings by index."""
-    file_type, file_header, file_size = struct.unpack_from('<HHI', data, 0)
-    pool_type, pool_header, pool_size, count, styles, flags, strings_start, _ = struct.unpack_from('<HHIIIIII', data, 8)
-    if (file_type, file_header, file_size, pool_type, styles) != (3, 8, len(data), 1, 0):
-        raise ValueError('Unexpected binary XML')
+def rewrite_string_pool(pool: bytes, replace) -> tuple[bytes, list[str]]:
+    """Rewrites a string pool chunk. Everything else refers to its strings by index."""
+    pool_type, pool_header, pool_size, count, styles, flags, strings_start, styles_start = struct.unpack_from('<HHIIIIII', pool, 0)
+    if pool_type != 1 or pool_size != len(pool):
+        raise ValueError('Unexpected string pool')
     utf8 = bool(flags & 0x100)
-    pool = data[8:8 + pool_size]
     offsets = struct.unpack_from(f'<{count}I', pool, pool_header)
+    style_offsets = pool[pool_header + 4 * count:pool_header + 4 * (count + styles)]
+    style_data = pool[styles_start:] if styles else b''
 
     def length(pos: int, unit: int) -> tuple[int, int]:
         high = 0x80 if unit == 1 else 0x8000
@@ -79,32 +84,45 @@ def rename_in_manifest(data: bytes) -> tuple[bytes, list[str]]:
             return ((value >> (8 * unit)) | high).to_bytes(unit, 'little') + (value & ((1 << 8 * unit) - 1)).to_bytes(unit, 'little')
         return value.to_bytes(unit, 'little')
 
-    strings = []
+    raw_strings = []
     for offset in offsets:
-        pos = strings_start + offset
+        start = pos = strings_start + offset
         if utf8:
             _, pos = length(pos, 1)
             size, pos = length(pos, 1)
-            strings.append(pool[pos:pos + size].decode('utf-8'))
+            raw_strings.append((pool[start:pos + size + 1], pool[pos:pos + size].decode('utf-8', 'replace')))
         else:
             size, pos = length(pos, 2)
-            strings.append(pool[pos:pos + 2 * size].decode('utf-16-le'))
+            raw_strings.append((pool[start:pos + 2 * size + 2], pool[pos:pos + 2 * size].decode('utf-16-le', 'replace')))
 
-    renamed = [rename(s) for s in strings]
-    changed = [s for s, r in zip(strings, renamed) if s != r]
-    blob, new_offsets = b'', []
-    for value in renamed:
+    changed, blob, new_offsets = [], b'', []
+    for raw, value in raw_strings:
         new_offsets.append(len(blob))
+        new_value = replace(value)
+        if new_value == value:
+            blob += raw  # Untouched strings keep their exact encoding
+            continue
+        changed.append(value)
         if utf8:
-            raw = value.encode('utf-8')
-            blob += encode_length(len(value), 1) + encode_length(len(raw), 1) + raw + b'\0'
+            encoded = new_value.encode('utf-8')
+            blob += encode_length(len(new_value), 1) + encode_length(len(encoded), 1) + encoded + b'\0'
         else:
-            blob += encode_length(len(value), 2) + value.encode('utf-16-le') + b'\0\0'
+            blob += encode_length(len(new_value), 2) + new_value.encode('utf-16-le') + b'\0\0'
     blob += b'\0' * (-len(blob) % 4)
-    new_start = pool_header + 4 * count
-    new_pool = struct.pack('<HHIIIIII', pool_type, pool_header, new_start + len(blob), count, 0, flags, new_start, 0)
-    new_pool += pool[28:pool_header] + struct.pack(f'<{count}I', *new_offsets) + blob
-    result = new_pool + data[8 + pool_size:]
+    new_start = pool_header + 4 * (count + styles)
+    header = struct.pack('<HHIIIIII', pool_type, pool_header, new_start + len(blob) + len(style_data), count, styles,
+                         flags, new_start, new_start + len(blob) if styles else 0)
+    return (header + pool[28:pool_header] + struct.pack(f'<{count}I', *new_offsets) + style_offsets + blob + style_data,
+            changed)
+
+
+def rename_in_manifest(data: bytes) -> tuple[bytes, list[str]]:
+    file_type, file_header, file_size = struct.unpack_from('<HHI', data, 0)
+    pool_size = struct.unpack_from('<I', data, 12)[0]
+    if (file_type, file_header, file_size) != (3, 8, len(data)):
+        raise ValueError('Unexpected binary XML')
+    pool, changed = rewrite_string_pool(data[8:8 + pool_size], rename)
+    result = pool + data[8 + pool_size:]
     return struct.pack('<HHI', file_type, file_header, 8 + len(result)) + result, changed
 
 
@@ -138,8 +156,9 @@ def create_seed_apk(source: Path, output: Path, work: Path, tools: dict, key: Pa
             data = original.read(info)
             if info.filename == 'AndroidManifest.xml':
                 data, changed = rename_in_manifest(data)
-                # The package, the task affinity of its developer UI and the authorities of its three providers
-                if OLD_PACKAGE not in changed or len(changed) != 5:
+                # The package, its label, the task affinity of its developer UI and the authorities of its
+                # three providers
+                if OLD_PACKAGE not in changed or OLD_LABEL not in changed or len(changed) != 6:
                     raise ValueError(f'Unexpected names in the manifest of the WebView: {changed}')
             elif info.filename == 'resources.arsc':
                 data = rename_in_resources(data)
@@ -159,6 +178,9 @@ def create_seed_apk(source: Path, output: Path, work: Path, tools: dict, key: Pa
     package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
     manifest = run(tools['aapt2'], 'dump', 'xmltree', '--file', 'AndroidManifest.xml', output,
                    stdout=subprocess.PIPE).stdout.decode()
+    label = re.findall(r"^application-label[^:]*:'([^']*)'", badging, re.M)
+    if not label or set(label) != {NEW_LABEL}:
+        raise ValueError(f'Renaming the label of the WebView did not work: {set(label)}')
     if not package or package[1] != NEW_PACKAGE or OLD_PACKAGE in manifest:
         raise ValueError('Renaming the WebView did not work')
     if 'com.android.webview.WebViewLibrary' not in manifest:
