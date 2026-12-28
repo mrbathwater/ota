@@ -39,6 +39,10 @@ ls .tmp/neozygisk/out
 ## Status
 
 * The build is verified to compile and to produce a complete module zip.
-* Nothing built here has run on a device yet. On the first install, keep the previous module zip at hand:
-  a Zygisk implementation that does not work on a device can keep it from booting to the lock screen, and is then
-  removed through KernelSU's safe mode (volume down during boot) or `adb`.
+* **The pinned commit `cc0bbba` does not work on tokay with GrapheneOS 2026121601 and KernelSU-Next v3.4.2.**
+  The phone boots and system_server is hooked, but app processes carry `libzygisk.so` without any hooks:
+  no Zygisk module runs in apps, the Vector manager crashes on start, and the work directory
+  `/data/system/neozygisk` is visible to apps. Upstream's v2.4 release works on the same phone.
+  The cause is not known. Release builds log almost nothing, a debug build (`zipDebug`) would be the next step.
+* Going back: install upstream's v2.4 zip, reboot, then remove the new work directory with
+  `rm -rf /data/system/neozygisk` as root (v2.4 uses `/data/adb/neozygisk`).
