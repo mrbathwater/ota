@@ -1,7 +1,7 @@
 {
   "version": 2,
   "full": {
-    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026121601/tokay-2026121601-57cc408-ksun-v3.4.2-ca03c0f.zip",
-    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026121601/tokay-2026121601-57cc408-ksun-v3.4.2-ca03c0f.zip.csig"
+    "location_ota": "https://github.com/mrbathwater/ota/releases/download/2026122601/tokay-2026122601-577ddc5-ksun-v3.4.2-ca03c0f.zip",
+    "location_csig": "https://github.com/mrbathwater/ota/releases/download/2026122601/tokay-2026122601-577ddc5-ksun-v3.4.2-ca03c0f.zip.csig"
   }
 }
