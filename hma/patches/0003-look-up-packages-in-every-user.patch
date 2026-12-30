@@ -1,0 +1,171 @@
+diff --git a/common/src/main/java/icu/nullptr/hidemyapplist/common/AppPresets.kt b/common/src/main/java/icu/nullptr/hidemyapplist/common/AppPresets.kt
+index 86af0c55..a47fe940 100644
+--- a/common/src/main/java/icu/nullptr/hidemyapplist/common/AppPresets.kt
++++ b/common/src/main/java/icu/nullptr/hidemyapplist/common/AppPresets.kt
+@@ -4,7 +4,7 @@ import android.content.pm.ApplicationInfo
+ import android.content.pm.IPackageManager
+ import android.util.Log
+ import icu.nullptr.hidemyapplist.common.CollectionUtils.sync
+-import icu.nullptr.hidemyapplist.common.Utils.getPackageInfoCompat
++import icu.nullptr.hidemyapplist.common.Utils.getPackageInfoAnyUser
+ import icu.nullptr.hidemyapplist.common.Utils.isSystemApp
+ import icu.nullptr.hidemyapplist.common.app_presets.AccessibilityAppsPreset
+ import icu.nullptr.hidemyapplist.common.app_presets.BasePreset
+@@ -126,22 +126,25 @@ class AppPresets private constructor() {
+     fun handlePackageAdded(
+         pms: IPackageManager,
+         packageName: String,
++        userIds: IntArray = intArrayOf(0),
+         onModifyCache: (preset: String) -> Unit,
+     ) {
+-        allAppsCache.add(packageName)
+-
+         if (presetList.any { it.value.containsPackage(packageName) }) {
++            allAppsCache.add(packageName)
+             return
+         }
+ 
+-        var appInfo: ApplicationInfo? = null
++        // Look in every user: the package may have been installed in a profile or a secondary user only
++        val appInfo: ApplicationInfo? =
++            pms.getPackageInfoAnyUser(packageName, 0, userIds)?.applicationInfo
++
++        // A package that could not be looked up stays out of the cache of known apps,
++        // so that the next reload of the presets (at boot) looks at it again
++        if (appInfo != null) allAppsCache.add(packageName)
+         var addedInAList = false
+ 
+         presetList.forEach {
+             if (!it.value.containsPackage(packageName)) {
+-                if (appInfo == null)
+-                    appInfo = pms.getPackageInfoCompat(packageName, 0, 0)?.applicationInfo
+-
+                 try {
+                     if (appInfo != null && it.value.addPackageInfoPreset(appInfo)) {
+                         onModifyCache(it.key)
+@@ -154,9 +157,6 @@ class AppPresets private constructor() {
+             }
+         }
+ 
+-        if (appInfo == null)
+-            appInfo = pms.getPackageInfoCompat(packageName, 0, 0)?.applicationInfo
+-
+         if (appInfo != null)
+             addedInAList = RiskyPackageUtils.instance.tryToAddIntoGMSConnectionList(appInfo) {
+                 loggerFunction?.invoke(Log.DEBUG) { it }
+diff --git a/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt b/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt
+index ee2743b6..04bc9b45 100644
+--- a/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt
++++ b/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt
+@@ -48,6 +48,26 @@ object Utils {
+         }
+     }
+ 
++    /**
++     * A package can be installed in a profile or in a secondary user only,
++     * a lookup in user 0 does not find it then.
++     *
++     * @return The package info from the first of the users that has the package
++     */
++    fun IPackageManager.getPackageInfoAnyUser(packageName: String, flags: Long, userIds: IntArray): PackageInfo? {
++        for (userId in userIds) {
++            val info = try {
++                getPackageInfoCompat(packageName, flags, userId)
++            } catch (_: Throwable) {
++                null
++            }
++
++            if (info != null) return info
++        }
++
++        return null
++    }
++
+     fun String?.startsWithMultiple(vararg targets: String): Boolean {
+         return !(isNullOrEmpty() || targets.isEmpty()) && targets.any { startsWith(it) }
+     }
+diff --git a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt
+index 12a2cd28..437a598b 100644
+--- a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt
++++ b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt
+@@ -1,14 +1,16 @@
+ package org.frknkrc44.hma_oss.zygote.hook
+ 
+ import android.Manifest
++import android.content.pm.PackageInfo
+ import android.content.pm.PackageManager
+ import android.os.Binder
+ import icu.nullptr.hidemyapplist.common.Constants
+ import icu.nullptr.hidemyapplist.common.Constants.VENDING_PACKAGE_NAME
+-import icu.nullptr.hidemyapplist.common.Utils.getPackageInfoCompat
++import icu.nullptr.hidemyapplist.common.Utils.getPackageInfoAnyUser
+ import icu.nullptr.hidemyapplist.common.Utils.getUserFromCallingUid
+ import org.frknkrc44.hma_oss.zygote.util.Logcat.logD
+ import org.frknkrc44.hma_oss.zygote.util.PackageManagerUtils.callerHasPermission
++import org.frknkrc44.hma_oss.zygote.util.UserManagerUtils
+ import org.frknkrc44.hma_oss.zygote.util.ZLUtils.getArgument
+ import java.lang.reflect.Constructor
+ 
+@@ -19,17 +21,17 @@ abstract class InstallerHookTargetBase : IFrameworkHook {
+     abstract val fakeSystemPackageInstallSourceInfo: Any?
+     abstract fun fakeUserPackageInstallSourceInfo(caller: String, callingUserId: Int): Any?
+ 
+-    protected val psPackageInfo by lazy {
+-        try {
+-            pms.getPackageInfoCompat(
+-                VENDING_PACKAGE_NAME,
+-                PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
+-                0
+-            )
+-        } catch (_: Throwable) {
+-            null
+-        }
+-    }
++    @Volatile
++    private var psPackageInfoCache: PackageInfo? = null
++
++    // The Play Store may be installed in a profile or in a secondary user only. A miss is not
++    // remembered either: it can be installed later.
++    protected val psPackageInfo: PackageInfo?
++        get() = psPackageInfoCache ?: pms.getPackageInfoAnyUser(
++            VENDING_PACKAGE_NAME,
++            PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
++            UserManagerUtils.userIds,
++        )?.also { psPackageInfoCache = it }
+ 
+     override fun load() {
+         hooker.apply {
+diff --git a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
+index d467ee76..19541ec7 100644
+--- a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
++++ b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
+@@ -25,6 +25,7 @@ import icu.nullptr.hidemyapplist.common.Utils.conflictedModules
+ import icu.nullptr.hidemyapplist.common.Utils.encoder
+ import icu.nullptr.hidemyapplist.common.Utils.generateRandomString
+ import icu.nullptr.hidemyapplist.common.Utils.getInstalledApplicationsCompat
++import icu.nullptr.hidemyapplist.common.Utils.getPackageInfoAnyUser
+ import icu.nullptr.hidemyapplist.common.Utils.getPackageInfoCompat
+ import icu.nullptr.hidemyapplist.common.Utils.isSystemApp
+ import icu.nullptr.hidemyapplist.common.settings_presets.BasePreset
+@@ -309,9 +310,10 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
+     }
+ 
+     private fun installHooks() {
++        val userIds = UserManagerUtils.userIds
+         pms.allPackages.filterTo(systemApps) {
+-            pms.getPackageInfoCompat(
+-                it, 0L, 0)?.applicationInfo?.isSystemApp() ?: false
++            pms.getPackageInfoAnyUser(
++                it, 0L, userIds)?.applicationInfo?.isSystemApp() ?: false
+         }
+ 
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+@@ -718,7 +720,7 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
+                     }
+ 
+                     // Handle app presets
+-                    handlePackageAdded(pms, packageName) { preset ->
++                    handlePackageAdded(pms, packageName, UserManagerUtils.userIds) { preset ->
+                         synchronized(presetCacheLock) {
+                             if (dataHolder.addIntoPresetCache(preset, packageName)) {
+                                 writePresetCache()
