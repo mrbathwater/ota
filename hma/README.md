@@ -39,8 +39,23 @@ secondary user only. HMA-OSS lists users and profiles in most places, but three 
   also when there was none. Now every user is asked, and a miss is not kept.
 * The list of system apps was built from user 0.
 
+These lookups run with the identity of the system. A hook runs on the binder thread of the app that made the
+call, and an app may neither list the users nor look into another user. The first build of this patch
+(`oss-179-p72095f7`) did not do that: the user list failed with a `SecurityException` in the log
+(`getUserIds failed`) and the lookup fell back to user 0, which is what upstream does.
+
 What is not changed, because it is by design upstream: the hide lists are per package name and apply in every
 user and profile alike, and the manager app is accepted from one user only (the first one that has it).
+
+`patches/0004-template-package-name-prefixes.patch` adds package name prefixes to app templates. A template
+lists apps one by one, so an app that is installed later is not in it until someone adds it. With this patch the
+template screen of the manager has a second field, "Package name prefixes, one per line", and every app whose
+package name starts with one of these counts as being in the template: invisible in a blacklist template, visible
+in a whitelist one. It is for generated apps that share the beginning of their name.
+
+The prefixes are typed on the device and kept in the configuration of HMA-OSS, like the app lists. None is built
+in, so this repository and its releases do not name any. An exported configuration does contain them. A
+configuration with prefixes can be read by a build without this patch, which ignores them.
 
 ## The signing key
 
@@ -88,11 +103,14 @@ this. Export a backup in the app first all the same.
 
 * The build is checked for: the hook being in the module's code, the manager app being signed with the expected
   key, version and update URL in `module.prop`.
+* Patch 4 is built only. It has not run on a device.
 * HMA-OSS logs `@validateApkInstallLocked: session from <app>` at info level when the hook of patch 1 fires, and
   `Invalid hook removed` when it could not be placed.
 * `oss-179-peddb134` (patches 1 and 2) on tokay: the hook fires (`session from com.eltavine.duckdetector`), the
   detector's "PackageInstaller session validation" is consistent for all its targets.
-* Patch 3 is only compiled so far. The fleet had no private space or secondary user when it was written.
+* `oss-179-p72095f7` on tokay with a private space (user 10): the detector runs there, the hook of patch 1 fires
+  for it, and the session validation is consistent for all its targets. Not seen yet: a package that exists in the
+  private space only being sorted into a preset, and the Play Store being found in a private space only.
 * The hook closes what the session reports back. A difference in how long the two cases take is still there.
 
 ## Running it locally

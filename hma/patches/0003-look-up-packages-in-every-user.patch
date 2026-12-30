@@ -85,10 +85,10 @@ index ee2743b6..04bc9b45 100644
          return !(isNullOrEmpty() || targets.isEmpty()) && targets.any { startsWith(it) }
      }
 diff --git a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt
-index 12a2cd28..437a598b 100644
+index 12a2cd28..0c01d73e 100644
 --- a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt
 +++ b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/InstallerHookTargetBase.kt
-@@ -1,14 +1,16 @@
+@@ -1,14 +1,17 @@
  package org.frknkrc44.hma_oss.zygote.hook
  
  import android.Manifest
@@ -102,41 +102,42 @@ index 12a2cd28..437a598b 100644
  import icu.nullptr.hidemyapplist.common.Utils.getUserFromCallingUid
  import org.frknkrc44.hma_oss.zygote.util.Logcat.logD
  import org.frknkrc44.hma_oss.zygote.util.PackageManagerUtils.callerHasPermission
++import org.frknkrc44.hma_oss.zygote.util.ServiceUtils.binderLocalScope
 +import org.frknkrc44.hma_oss.zygote.util.UserManagerUtils
  import org.frknkrc44.hma_oss.zygote.util.ZLUtils.getArgument
  import java.lang.reflect.Constructor
  
-@@ -19,17 +21,17 @@ abstract class InstallerHookTargetBase : IFrameworkHook {
+@@ -19,17 +22,20 @@ abstract class InstallerHookTargetBase : IFrameworkHook {
      abstract val fakeSystemPackageInstallSourceInfo: Any?
      abstract fun fakeUserPackageInstallSourceInfo(caller: String, callingUserId: Int): Any?
  
 -    protected val psPackageInfo by lazy {
 -        try {
 -            pms.getPackageInfoCompat(
--                VENDING_PACKAGE_NAME,
--                PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
--                0
--            )
--        } catch (_: Throwable) {
--            null
--        }
--    }
 +    @Volatile
 +    private var psPackageInfoCache: PackageInfo? = null
 +
 +    // The Play Store may be installed in a profile or in a secondary user only. A miss is not
 +    // remembered either: it can be installed later.
 +    protected val psPackageInfo: PackageInfo?
-+        get() = psPackageInfoCache ?: pms.getPackageInfoAnyUser(
-+            VENDING_PACKAGE_NAME,
-+            PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
-+            UserManagerUtils.userIds,
-+        )?.also { psPackageInfoCache = it }
++        get() = psPackageInfoCache ?: binderLocalScope {
++            // As the system: the app that made the call may not look into other users.
++            pms.getPackageInfoAnyUser(
+                 VENDING_PACKAGE_NAME,
+                 PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
+-                0
++                UserManagerUtils.userIds,
+             )
+-        } catch (_: Throwable) {
+-            null
+-        }
+-    }
++        }?.also { psPackageInfoCache = it }
  
      override fun load() {
          hooker.apply {
 diff --git a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
-index d467ee76..19541ec7 100644
+index d467ee76..84646878 100644
 --- a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
 +++ b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
 @@ -25,6 +25,7 @@ import icu.nullptr.hidemyapplist.common.Utils.conflictedModules
@@ -160,12 +161,45 @@ index d467ee76..19541ec7 100644
          }
  
          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-@@ -718,7 +720,7 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
+@@ -718,10 +720,12 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
                      }
  
                      // Handle app presets
 -                    handlePackageAdded(pms, packageName) { preset ->
-+                    handlePackageAdded(pms, packageName, UserManagerUtils.userIds) { preset ->
-                         synchronized(presetCacheLock) {
-                             if (dataHolder.addIntoPresetCache(preset, packageName)) {
-                                 writePresetCache()
+-                        synchronized(presetCacheLock) {
+-                            if (dataHolder.addIntoPresetCache(preset, packageName)) {
+-                                writePresetCache()
++                    binderLocalScope {
++                        handlePackageAdded(pms, packageName, UserManagerUtils.userIds) { preset ->
++                            synchronized(presetCacheLock) {
++                                if (dataHolder.addIntoPresetCache(preset, packageName)) {
++                                    writePresetCache()
++                                }
+                             }
+                         }
+                     }
+diff --git a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/util/UserManagerUtils.kt b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/util/UserManagerUtils.kt
+index cbfe3e34..4c17aa69 100644
+--- a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/util/UserManagerUtils.kt
++++ b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/util/UserManagerUtils.kt
+@@ -5,6 +5,7 @@ import android.content.pm.UserInfo
+ import android.os.IUserManager
+ import com.v7878.unsafe.Reflection.getDeclaredMethods
+ import org.frknkrc44.hma_oss.zygote.util.Logcat.logE
++import org.frknkrc44.hma_oss.zygote.util.ServiceUtils.binderLocalScope
+ import org.frknkrc44.hma_oss.zygote.util.ServiceUtils.waitForService
+ 
+ object UserManagerUtils {
+@@ -26,7 +27,11 @@ object UserManagerUtils {
+         }
+     }
+ 
+-    val userIds get(): IntArray {
++    // Hooks call this on a binder thread, with the identity of the app that made the call, and
++    // an app is not allowed to list the users.
++    val userIds get(): IntArray = binderLocalScope { queryUserIds() }
++
++    private fun queryUserIds(): IntArray {
+         return try {
+             val users = userList
+ 
