@@ -27,6 +27,21 @@ and sessions for targets that are not hidden from their owner are not touched.
 module, so that a build from here can not be mistaken for upstream's), a revision in the version code (below) and
 the URL the module asks for updates.
 
+`patches/0003-look-up-packages-in-every-user.patch` is for private spaces and secondary users. GrapheneOS allows
+profiles in every user (`config_supportProfilesOnNonMainUser`), so a package can exist in a private space or a
+secondary user only. HMA-OSS lists users and profiles in most places, but three lookups asked user 0 alone:
+
+* A newly installed package is sorted into the automatic presets (root apps, Xposed modules, detector apps, ...)
+  from its package info of user 0. Installed elsewhere only, it was skipped and still remembered as known, so it
+  stayed out of the presets across reboots. Now every user is asked, and a package that can not be looked up is
+  not remembered.
+* The signing info of the Play Store, used for the fake installation source, was read from user 0 once and kept,
+  also when there was none. Now every user is asked, and a miss is not kept.
+* The list of system apps was built from user 0.
+
+What is not changed, because it is by design upstream: the hide lists are per package name and apply in every
+user and profile alike, and the manager app is accepted from one user only (the first one that has it).
+
 ## The signing key
 
 The module only accepts a manager app that is signed with the key the module was built with (upstream's
@@ -73,10 +88,11 @@ this. Export a backup in the app first all the same.
 
 * The build is checked for: the hook being in the module's code, the manager app being signed with the expected
   key, version and update URL in `module.prop`.
-* Not tested on a device yet: whether the hook is applied by the system server of GrapheneOS 17 QPR2
-  (HMA-OSS logs `@validateApkInstallLocked: session from <app>` at info level when it fires, and
-  `Invalid hook removed` when it could not be placed), whether the configuration survives the first installation,
-  and whether the KernelSU manager follows the update URL.
+* HMA-OSS logs `@validateApkInstallLocked: session from <app>` at info level when the hook of patch 1 fires, and
+  `Invalid hook removed` when it could not be placed.
+* `oss-179-peddb134` (patches 1 and 2) on tokay: the hook fires (`session from com.eltavine.duckdetector`), the
+  detector's "PackageInstaller session validation" is consistent for all its targets.
+* Patch 3 is only compiled so far. The fleet had no private space or secondary user when it was written.
 * The hook closes what the session reports back. A difference in how long the two cases take is still there.
 
 ## Running it locally
