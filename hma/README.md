@@ -47,6 +47,16 @@ call, and an app may neither list the users nor look into another user. The firs
 What is not changed, because it is by design upstream: the hide lists are per package name and apply in every
 user and profile alike, and the manager app is accepted from one user only (the first one that has it).
 
+`patches/0004-template-package-name-prefixes.patch` adds package name prefixes to app templates. A template
+lists apps one by one, so an app that is installed later is not in it until someone adds it. With this patch the
+template screen of the manager has a second field, "Package name prefixes, one per line", and every app whose
+package name starts with one of these counts as being in the template: invisible in a blacklist template, visible
+in a whitelist one. It is for generated apps that share the beginning of their name.
+
+The prefixes are typed on the device and kept in the configuration of HMA-OSS, like the app lists. None is built
+in, so this repository and its releases do not name any. An exported configuration does contain them. A
+configuration with prefixes can be read by a build without this patch, which ignores them.
+
 ## The signing key
 
 The module only accepts a manager app that is signed with the key the module was built with (upstream's
@@ -93,6 +103,7 @@ this. Export a backup in the app first all the same.
 
 * The build is checked for: the hook being in the module's code, the manager app being signed with the expected
   key, version and update URL in `module.prop`.
+* Patch 4 is built only. It has not run on a device.
 * HMA-OSS logs `@validateApkInstallLocked: session from <app>` at info level when the hook of patch 1 fires, and
   `Invalid hook removed` when it could not be placed.
 * `oss-179-peddb134` (patches 1 and 2) on tokay: the hook fires (`session from com.eltavine.duckdetector`), the

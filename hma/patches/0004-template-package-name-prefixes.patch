@@ -1,0 +1,200 @@
+diff --git a/app/src/main/java/icu/nullptr/hidemyapplist/service/ConfigManager.kt b/app/src/main/java/icu/nullptr/hidemyapplist/service/ConfigManager.kt
+index d4f27095..fc4bb924 100644
+--- a/app/src/main/java/icu/nullptr/hidemyapplist/service/ConfigManager.kt
++++ b/app/src/main/java/icu/nullptr/hidemyapplist/service/ConfigManager.kt
+@@ -155,6 +155,10 @@ object ConfigManager {
+         return ArrayList(config.templates[name]?.appList ?: emptyList())
+     }
+ 
++    fun getTemplatePrefixes(name: String): Set<String> {
++        return config.templates[name]?.prefixes ?: emptySet()
++    }
++
+     fun deleteTemplate(name: String) {
+         config.scope.forEach { (_, appInfo) ->
+             appInfo.applyTemplates.remove(name)
+@@ -284,10 +288,7 @@ object ConfigManager {
+ 
+                     if (count > 0) {
+                         cleanedAppCount += count
+-                        inConfig.templates[key] = JsonConfig.Template(
+-                            isWhitelist = value.isWhitelist,
+-                            appList = newList.toSet(),
+-                        )
++                        inConfig.templates[key] = value.copy(appList = newList.toSet())
+                     }
+                 }
+ 
+diff --git a/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateManageFragment.kt b/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateManageFragment.kt
+index 5d58fb45..5831868f 100644
+--- a/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateManageFragment.kt
++++ b/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateManageFragment.kt
+@@ -74,9 +74,10 @@ class TemplateManageFragment : Fragment(R.layout.fragment_template_manage) {
+                 var name = bundle.getString("name")
+                 val appliedList = bundle.getStringArrayList("appliedList")!!
+                 val targetList = bundle.getStringArrayList("targetList")!!
++                val prefixes = bundle.getStringArrayList("prefixes").orEmpty().toSet()
+                 if (info.name == null) { // New template
+                     if (name.isNullOrEmpty()) return
+-                    ConfigManager.updateTemplate(name, JsonConfig.Template(info.isWhiteList, targetList.toSet()))
++                    ConfigManager.updateTemplate(name, JsonConfig.Template(info.isWhiteList, targetList.toSet(), prefixes))
+                     ConfigManager.updateTemplateAppliedApps(name, appliedList)
+                 } else {                 // Existing template
+                     if (name == null) {
+@@ -84,7 +85,7 @@ class TemplateManageFragment : Fragment(R.layout.fragment_template_manage) {
+                     } else {
+                         if (name.isEmpty()) name = info.name
+                         if (name != info.name) ConfigManager.renameTemplate(info.name, name)
+-                        ConfigManager.updateTemplate(name, JsonConfig.Template(info.isWhiteList, targetList.toSet()))
++                        ConfigManager.updateTemplate(name, JsonConfig.Template(info.isWhiteList, targetList.toSet(), prefixes))
+                         ConfigManager.updateTemplateAppliedApps(name, appliedList)
+                     }
+                 }
+diff --git a/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateSettingsFragment.kt b/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateSettingsFragment.kt
+index 4cc9cf05..04c9b00a 100644
+--- a/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateSettingsFragment.kt
++++ b/app/src/main/java/icu/nullptr/hidemyapplist/ui/fragment/TemplateSettingsFragment.kt
+@@ -52,6 +52,7 @@ class TemplateSettingsFragment : Fragment(R.layout.fragment_template_settings) {
+             putString("name",if (delete) null else viewModel.name)
+             putStringArrayList("appliedList", viewModel.appliedAppList.value)
+             putStringArrayList("targetList", viewModel.targetAppList.value)
++            putStringArrayList("prefixes", ArrayList(viewModel.prefixList))
+         })
+         navController.navigateUp()
+     }
+@@ -73,6 +74,14 @@ class TemplateSettingsFragment : Fragment(R.layout.fragment_template_settings) {
+         binding.templateName.setText(viewModel.name)
+         binding.workMode.setText(if (viewModel.isWhiteList) R.string.whitelist else R.string.blacklist)
+         binding.templateName.addTextChangedListener { viewModel.name = it.toString() }
++        binding.templatePrefixesLayout.setHelperText(
++            getString(
++                if (viewModel.isWhiteList) R.string.template_prefixes_visible
++                else R.string.template_prefixes_invisible
++            )
++        )
++        binding.templatePrefixes.setText(viewModel.prefixes)
++        binding.templatePrefixes.addTextChangedListener { viewModel.prefixes = it.toString() }
+         binding.targetApps.setOnClickListener {
+             setFragmentResultListener("app_select") { _, bundle ->
+                 viewModel.targetAppList.value = bundle.getStringArrayList("checked")!!
+diff --git a/app/src/main/java/icu/nullptr/hidemyapplist/ui/viewmodel/TemplateSettingsViewModel.kt b/app/src/main/java/icu/nullptr/hidemyapplist/ui/viewmodel/TemplateSettingsViewModel.kt
+index b93f8fb7..04834512 100644
+--- a/app/src/main/java/icu/nullptr/hidemyapplist/ui/viewmodel/TemplateSettingsViewModel.kt
++++ b/app/src/main/java/icu/nullptr/hidemyapplist/ui/viewmodel/TemplateSettingsViewModel.kt
+@@ -19,6 +19,7 @@ class TemplateSettingsViewModel(
+                 args.name?.let {
+                     viewModel.appliedAppList.value = ConfigManager.getTemplateAppliedAppList(it)
+                     viewModel.targetAppList.value = ConfigManager.getTemplateTargetAppList(it)
++                    viewModel.prefixes = ConfigManager.getTemplatePrefixes(it).sorted().joinToString("\n")
+                 }
+                 @Suppress("UNCHECKED_CAST")
+                 return viewModel as T
+@@ -28,4 +29,9 @@ class TemplateSettingsViewModel(
+ 
+     val appliedAppList = MutableStateFlow<ArrayList<String>>(ArrayList())
+     val targetAppList = MutableStateFlow<ArrayList<String>>(ArrayList())
++
++    // As typed: one package name prefix per line
++    var prefixes = ""
++
++    val prefixList get() = prefixes.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+ }
+diff --git a/app/src/main/res/layout/fragment_template_settings.xml b/app/src/main/res/layout/fragment_template_settings.xml
+index d429192c..c1a52f92 100644
+--- a/app/src/main/res/layout/fragment_template_settings.xml
++++ b/app/src/main/res/layout/fragment_template_settings.xml
+@@ -70,6 +70,23 @@
+             app:buttonText="@string/edit_list"
+             app:icon="@drawable/baseline_apps_24" />
+ 
++        <com.google.android.material.textfield.TextInputLayout
++            android:id="@+id/template_prefixes_layout"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginVertical="10dp"
++            android:hint="@string/template_prefixes"
++            android:paddingHorizontal="@dimen/item_padding_horizontal">
++
++            <com.google.android.material.textfield.TextInputEditText
++                android:id="@+id/template_prefixes"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:importantForAutofill="no"
++                android:inputType="textMultiLine|textNoSuggestions|textVisiblePassword"
++                android:minLines="2" />
++        </com.google.android.material.textfield.TextInputLayout>
++
+         <icu.nullptr.hidemyapplist.ui.view.ListItemView
+             android:id="@+id/applied_apps"
+             android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 133f6ed0..e3b14c95 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
++<resources xmlns:tools="http://schemas.android.com/tools">
+     <string name="app_name" translatable="false">HMA-OSS</string>
+ 
+     <string name="title_home">Home</string>
+@@ -87,6 +87,9 @@
+     <string name="template_new_setting">Create a settings template</string>
+     <string name="template_delete">Are you sure to delete the template?</string>
+     <string name="template_name">Template name</string>
++    <string name="template_prefixes" tools:ignore="MissingTranslation">Package name prefixes, one per line</string>
++    <string name="template_prefixes_invisible" tools:ignore="MissingTranslation">Every app whose package name starts with one of these is invisible too, also ones installed later</string>
++    <string name="template_prefixes_visible" tools:ignore="MissingTranslation">Every app whose package name starts with one of these is visible too, also ones installed later</string>
+     <string name="template_name_invalid">Name invalid</string>
+     <string name="template_delete_title">Delete Template</string>
+     <string name="template_name_already_exist">Template name already exist</string>
+diff --git a/common/src/main/java/icu/nullptr/hidemyapplist/common/JsonConfig.kt b/common/src/main/java/icu/nullptr/hidemyapplist/common/JsonConfig.kt
+index 86ef3ad3..6194fa62 100644
+--- a/common/src/main/java/icu/nullptr/hidemyapplist/common/JsonConfig.kt
++++ b/common/src/main/java/icu/nullptr/hidemyapplist/common/JsonConfig.kt
+@@ -93,8 +93,18 @@ data class JsonConfig(
+         /**
+          * Apps inside of this application template
+          */
+-        val appList: Set<String>
++        val appList: Set<String>,
++
++        /**
++         * Package name prefixes: an app whose package name starts with one of these counts as
++         * being inside of this template, without being listed. It covers apps that are
++         * installed later, such as generated ones that share the beginning of their name.
++         */
++        val prefixes: Set<String> = emptySet(),
+     ) {
++        fun contains(packageName: String) =
++            packageName in appList || prefixes.any { packageName.startsWith(it) }
++
+         override fun toString() = encoder.encodeToString(this)
+     }
+ 
+diff --git a/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt b/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt
+index 04bc9b45..39bbda5f 100644
+--- a/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt
++++ b/common/src/main/java/icu/nullptr/hidemyapplist/common/Utils.kt
+@@ -98,7 +98,7 @@ object Utils {
+     @Suppress("DestructuringDeclaration")
+     fun JsonConfig.cleanRemnantsFromConfig() {
+         // STEP 1: Remove empty app and settings templates
+-        templates.removeIf { _, template -> template.appList.isEmpty() }
++        templates.removeIf { _, template -> template.appList.isEmpty() && template.prefixes.isEmpty() }
+         settingsTemplates.removeIf { _, template -> template.settingsList.isEmpty() }
+ 
+         // STEP 2: Remove mismatching items
+diff --git a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
+index 84646878..8f3af0f6 100644
+--- a/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
++++ b/zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/HMAService.kt
+@@ -508,7 +508,7 @@ class HMAService(val pms: IPackageManager, val pmn: Any?) : IHMAService.Stub() {
+         for (tplName in appConfig.applyTemplates) {
+             val tpl = config.templates[tplName] ?: continue
+ 
+-            if (query in tpl.appList) {
++            if (tpl.contains(query)) {
+                 return !appConfig.useWhitelist && !isAppInGMSIgnoredPackages(caller, query)
+             }
+         }
